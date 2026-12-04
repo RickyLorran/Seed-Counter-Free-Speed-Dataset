@@ -9,6 +9,7 @@ e conte sementes automaticamente, até ao vivo pela webcam.<br>
 </p>
 
 <p align="center">
+<a href="https://rickylorran.github.io/Seed-Counter-Free-Speed-Dataset/"><b>🌐 Usar online</b></a> ·
 <a href="../../releases/latest"><b>⬇️ Baixar o app</b></a> ·
 <a href="https://colab.research.google.com/github/RickyLorran/Seed-Counter-Free-Speed-Dataset/blob/main/colab/treinar_yolo_sementes.ipynb"><b>🚀 Abrir o caderno de treino no Colab</b></a>
 </p>
@@ -33,6 +34,7 @@ e conte sementes automaticamente, até ao vivo pela webcam.<br>
 
 | Onde | Como |
 |---|---|
+| **Online (mais fácil)** | Abra **[rickylorran.github.io/Seed-Counter-Free-Speed-Dataset/](https://rickylorran.github.io/Seed-Counter-Free-Speed-Dataset/)**. Funciona no PC e no celular, e depois da primeira visita funciona até sem internet. Para instalar como app, use o ícone de instalar na barra de endereço (PC) ou *⋮ → Instalar app* (Android). As fotos continuam só no seu aparelho. |
 | **Qualquer PC** | Baixe o `seed-counter.html` em [Releases](../../releases/latest) e abra no Chrome ou Edge. É um arquivo só e funciona sem internet. |
 | **Windows** | Baixe o `SeedCounter.exe` em [Releases](../../releases/latest) e dê dois cliques. Não precisa instalar. Na primeira vez, se o Windows mostrar um aviso, clique em *Mais informações → Executar assim mesmo*. |
 | **Android** | Abra o `seed-counter.html` no Chrome e use *⋮ → Adicionar à tela inicial*. |
@@ -53,6 +55,7 @@ e conte sementes automaticamente, até ao vivo pela webcam.<br>
 ```bash
 node build.js                               # monta dist/seed-counter.html (um arquivo só, com tudo embutido)
 node --test tests/core.test.js              # testes do motor
+node pages.js                               # atualiza a versão online (pasta docs/, GitHub Pages)
 cd desktop && npm install && npm run dist   # gera desktop/out/SeedCounter.exe
 python colab/build_notebook.py              # gera o caderno colab/treinar_yolo_sementes.ipynb
 ```
