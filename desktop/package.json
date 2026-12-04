@@ -1,0 +1,47 @@
+{
+  "name": "seed-counter",
+  "productName": "Seed Counter",
+  "version": "1.0.0",
+  "description": "Seed Counter · Free Speed Dataset — anotação, treino YOLO e contagem",
+  "author": "Seed Counter",
+  "license": "UNLICENSED",
+  "main": "main.js",
+  "scripts": {
+    "dist": "node prepare.js && electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "app.seedcounter.desktop",
+    "productName": "Seed Counter",
+    "directories": {
+      "output": "out",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "app/**"
+    ],
+    "electronVersion": "45.5.0",
+    "afterPack": "./after-pack.js",
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "SeedCounter.exe",
+      "unicode": true
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "resedit": "^3.1.1"
+  }
+}

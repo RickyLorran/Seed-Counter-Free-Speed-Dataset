@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.superpowers/
+desktop/out/
+desktop/app/
+# fotos e modelos de teste ficam só no computador (veja tests/fixtures/LEIA-ME.md)
+tests/fixtures/*.jpg
+tests/fixtures/*.jpeg
+tests/fixtures/*.png
+tests/fixtures/*.heic
+tests/fixtures/modelo/

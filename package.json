@@ -1,0 +1,1 @@
+{"name":"seed-counter","private":true,"type":"commonjs","scripts":{"test":"node --test tests/*.test.js"}}
