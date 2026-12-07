@@ -393,3 +393,46 @@ test('lê os metadados de dentro do .onnx (classes, resolução e certeza calibr
   assert.strictEqual(sem.imgsz,640); assert.deepStrictEqual(sem.classes,['semente']); assert.strictEqual(sem.conf,undefined);
   assert.deepStrictEqual(C.modelConfigFromMeta({names:"{0: 'girassol', 1: \"milho d'água\", 2: 'soja'}"}).classes, ['girassol',"milho d'água",'soja']);
 });
+
+// ---------- sementes coloridas (milho): cor + brilho ----------
+function corn(w, h) {   // fundo branco; semente laranja com germe creme que encosta na ponta
+  const d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4, ex = (x - w / 2) / (w * 0.28), ey = (y - h / 2) / (h * 0.4);
+    let c = [250, 250, 249];
+    if (ex * ex + ey * ey <= 1) {
+      c = [240, 150, 30];                                              // corpo laranja
+      const gx = (x - w / 2) / (w * 0.12), gy = (y - h * 0.38) / (h * 0.3);
+      if (gx * gx + gy * gy <= 1 || y < h * 0.2) c = [246, 238, 214];   // germe + ponta creme (brilho ≈ fundo)
+    }
+    d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+  }
+  return d;
+}
+test('milho: o germe claro (mesmo brilho do fundo) continua dentro da semente', () => {
+  const w = 200, h = 260, d = corn(w, h);
+  const off = C.segmentSeeds(d, w, h, { fillAll: true, color: false });
+  const on = C.segmentSeeds(d, w, h, { fillAll: true });
+  const area = m => m.reduce((a, v) => a + v, 0);
+  const real = Math.PI * (w * 0.28) * (h * 0.4);
+  assert.ok(area(off.mask) < 0.8 * real, 'sem cor a semente sai cortada (confirma o defeito)');
+  assert.ok(on.colored, 'reconhece semente colorida');
+  const blobs = C.components(on.mask, w, h, 50);
+  assert.equal(blobs.length, 1, 'uma semente só');
+  assert.ok(Math.abs(blobs[0].area - real) / real < 0.1, 'área ≈ semente inteira: ' + blobs[0].area + ' × ' + Math.round(real));
+});
+test('girassol em papel com manchas amareladas: a cor NÃO entra (semente preta)', () => {
+  const w = 240, h = 200, d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    let c = [228, 228, 222];
+    if (Math.hypot(x - 180, y - 50) < 22) c = [222, 205, 150];                       // mancha amarelada no papel
+    const ex = (x - 90) / 50, ey = (y - 110) / 18;
+    if (ex * ex + ey * ey <= 1) c = [30, 30, 32];                                    // semente preta
+    d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+  }
+  const r = C.segmentSeeds(d, w, h, {});
+  assert.ok(!r.colored, 'semente preta: cor desligada');
+  const blobs = C.components(r.mask, w, h, 30);
+  assert.equal(blobs.length, 1, 'só a semente, sem a mancha');
+});

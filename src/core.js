@@ -261,6 +261,92 @@
 
   // Sequência completa de segmentação (usada pelo app e pelos testes): RGBA → máscara de sementes.
   // opts: flatten (padrão true), polarity 'auto'|'light'|'dark', threshold (manual), fillAll (fotos de referência).
+  // Cor: diferença de CROMA (matiz/saturação) em relação à cor do fundo, medida na borda da foto.
+  // Sementes de duas cores (milho: corpo amarelo + germe quase branco) têm partes com o mesmo
+  // brilho do fundo branco, mas ainda "coloridas" — o brilho sozinho corta a semente.
+  // Sombras e reflexos são cinzentos (sem croma), então continuam fora. Devolve null quando a cor
+  // não ajuda (fundo muito colorido/desigual, ou objetos sem cor, como sementes pretas).
+  C.chromaParams = { low: 12, reach: 0.06, cap: 40 };
+  C.chromaMask = function (rgba, w, h) {
+    const n = w * h, A = new Float32Array(n), B = new Float32Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) {
+      const r = rgba[j], g = rgba[j + 1], b = rgba[j + 2];
+      A[i] = r - g; B[i] = (r + g) / 2 - b;          // eixos vermelho–verde e amarelo–azul
+    }
+    const bw = Math.max(2, Math.round(Math.min(w, h) * 0.03)), ba = [], bb = [];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (x >= bw && x < w - bw && y >= bw && y < h - bw) continue;
+      const i = y * w + x; ba.push(A[i]); bb.push(B[i]);
+    }
+    const med = v => { const t = Float32Array.from(v).sort(); return t[t.length >> 1]; };
+    const a0 = med(ba), b0 = med(bb);
+    const d = new Uint8Array(n);
+    for (let i = 0; i < n; i++) d[i] = Math.min(255, Math.hypot(A[i] - a0, B[i] - b0) * 2);
+    // ruído de cor do fundo (na borda): o limiar fica acima dele
+    const bd = []; for (let k = 0; k < ba.length; k++) bd.push(Math.min(255, Math.hypot(ba[k] - a0, bb[k] - b0) * 2));
+    bd.sort((x, y) => x - y);
+    const noise = bd[Math.floor(bd.length * 0.9)];
+    if (noise > 40) return null;                         // fundo colorido/desigual: cor não é confiável
+    // limiar 'bem colorido': Otsu, mas no máximo C.chromaParams.cap (germe creme é pouco saturado, mas é semente)
+    const t = Math.max(Math.min(C.otsu(d), C.chromaParams.cap), noise + 18, 24);
+    const m = new Uint8Array(n); let cnt = 0;
+    for (let i = 0; i < n; i++) if (d[i] > t) { m[i] = 1; cnt++; }
+    const frac = cnt / n;
+    if (frac < 0.002 || frac > 0.85) return null;
+    // histerese: a partir da parte bem colorida, cresce para vizinhos levemente coloridos
+    // (ombros esbranquiçados, ponta da semente) — sem pular para o fundo, que fica abaixo do limiar baixo
+    // limite de alcance: no máximo uma faixa estreita além da parte bem colorida (sombras e reflexos
+    // coloridos ficam fora mesmo com um pouco de cor)
+    const tl = Math.max(noise + (C.chromaParams.low), 12), reach = Math.max(3, Math.round(Math.min(w, h) * C.chromaParams.reach));
+    let front = []; for (let i = 0; i < n; i++) if (m[i]) front.push(i);
+    for (let step = 0; step < reach && front.length; step++) {
+      const nx = [];
+      for (const i of front) {
+        const x = i % w;
+        const nb = [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w];
+        for (const j of nb) if (j >= 0 && j < n && !m[j] && d[j] > tl) { m[j] = 1; nx.push(j); }
+      }
+      front = nx;
+    }
+    return m;
+  };
+
+  // Junta à máscara as partes coloridas — só quando as sementes são coloridas (milho, feijão…),
+  // e só as partes que encostam numa semente já achada ou são grandes como uma semente.
+  // Sementes pretas/cinzas (girassol) ficam como estavam: manchas amareladas no papel não entram.
+  // Imagem de "diferença do fundo" (brilho + cor): fundo ≈ 255, semente escura. Usada para medir
+  // contraste e nitidez de referências coloridas, onde só o brilho engana (borda clara do milho).
+  C.colorDistance = function (rgba, w, h) {
+    const n = w * h, Y = new Float32Array(n), A = new Float32Array(n), B = new Float32Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) {
+      const r = rgba[j], g = rgba[j + 1], b = rgba[j + 2];
+      Y[i] = (r * 299 + g * 587 + b * 114) / 1000; A[i] = r - g; B[i] = (r + g) / 2 - b;
+    }
+    const bw = Math.max(2, Math.round(Math.min(w, h) * 0.03)), by = [], ba = [], bb = [];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (x >= bw && x < w - bw && y >= bw && y < h - bw) continue;
+      const i = y * w + x; by.push(Y[i]); ba.push(A[i]); bb.push(B[i]);
+    }
+    const med = v => { const t = Float32Array.from(v).sort(); return t[t.length >> 1]; };
+    const y0 = med(by), a0 = med(ba), b0 = med(bb), out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) out[i] = 255 - Math.min(255, Math.hypot(Y[i] - y0, 2 * (A[i] - a0), 2 * (B[i] - b0)));
+    return out;
+  };
+
+  C.mergeColorParts = function (m, cm, w, h) {
+    let inG = 0, both = 0;
+    for (let i = 0; i < m.length; i++) if (m[i]) { inG++; if (cm[i]) both++; }
+    if (!inG || both / inG < 0.5) return false;          // as sementes achadas não são coloridas
+    const gb = C.components(m, w, h, 1).map(b => b.area).sort((x, y) => x - y);
+    const typ = gb.length ? gb[gb.length >> 1] : 0;
+    for (const b of C.components(cm, w, h, 1)) {
+      let touch = b.area >= 0.3 * typ;
+      if (!touch) for (const p of b.pixels) if (m[p]) { touch = true; break; }
+      if (touch) for (const p of b.pixels) m[p] = 1;
+    }
+    return true;
+  };
+
   C.segmentSeeds = function (rgba, w, h, opts) {
     opts = opts || {};
     const raw = C.toGray(rgba, w, h), flat = opts.flatten !== false;
@@ -274,11 +360,16 @@
     let m = C.segment(g, w, h, so);
     const thr = C.lastThreshold;
     if (!opts.fillAll) m = C.refineByEdges(g, m, w, h, dark);   // corta na borda nítida, não na sombra
-    m = C.smoothMask(m, w, h, Math.max(1, Math.round(Math.max(w, h) / 600)));
+    // partes da semente com o brilho do fundo, mas com cor (germe do milho, ponta clara): também são semente
+    const cm = opts.color === false ? null : C.chromaMask(rgba, w, h);
+    const colored = cm ? C.mergeColorParts(m, cm, w, h) : false;
+    // referência (uma semente grande na foto): contorno mais suave, senão dentes da ponta (milho) parecem duas sementes
+    const sr = Math.max(1, Math.round(Math.max(w, h) / 600));
+    m = C.smoothMask(m, w, h, opts.fillAll && colored && L > 30 ? Math.max(sr, Math.round(L * 0.03)) : sr);
     // furos: só os pequenos em relação à SEMENTE (reflexos). Papel entre sementes continua fundo.
     const maxHole = opts.fillAll ? 0 : (L > 6 ? Math.max(12, Math.round(0.025 * L * L)) : Math.round(0.0004 * w * h));
     m = C.fillHoles(m, w, h, maxHole);
-    return { mask: m, gray: g, dark, L, thr };
+    return { mask: m, gray: g, dark, L, thr, colored };
   };
 
   // Semente de referência: a maior mancha que não encosta na borda (vinheta/sombra costumam encostar).
@@ -925,10 +1016,17 @@
       const contrast = bn ? Math.abs(bs / bn - fm) : 0;
       c.contrast = contrast;
       // nitidez: gradiente médio na borda ÷ gradiente de um degrau perfeito (4 × contraste no Sobel)
-      let gs = 0, gn = 0;
+      // (semente colorida: a borda da máscara cai na transição suave; vale o ponto mais nítido a até `er` px)
+      let gs = 0, gn = 0; const er = opts.edgeSearch || 0;
       for (const p of blob.pixels) {
         const x = p % w;
-        if ((x > 0 && !mask[p - 1]) || (x < w - 1 && !mask[p + 1]) || !mask[p - w] || !mask[p + w]) { gs += sob(p); gn++; }
+        if ((x > 0 && !mask[p - 1]) || (x < w - 1 && !mask[p + 1]) || !mask[p - w] || !mask[p + w]) {
+          let g = sob(p);
+          for (let dy = -er; dy <= er; dy++) for (let dx = -er; dx <= er; dx++) {
+            const q = p + dy * w + dx; if (q >= 0 && q < w * h) g = Math.max(g, sob(q));
+          }
+          gs += g; gn++;
+        }
       }
       c.sharp = gn && contrast ? gs / gn / (4 * contrast) : 0;
       if (C.splitTouching(blob, w, {}).length > 1) fail('encostada em outra semente');

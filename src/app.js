@@ -433,7 +433,7 @@
     if (!$('thrAuto').checked) opts.threshold = +$('thr').value;
     const r = C.segmentSeeds(sm.data, sm.w, sm.h, opts);
     if ($('thrAuto').checked) $('thrV').textContent = 'auto (' + Math.round(r.thr) + ')';
-    sm.seedLen = r.L;
+    sm.seedLen = r.L; sm.colored = r.colored;
     return r.mask;
   }
 
@@ -777,10 +777,11 @@
   // Fotos de referência podem ter várias sementes: cada uma é avaliada e só as boas vêm marcadas.
   function refCandidatesFor(sm, fileName) {
     const mask = segmentSmall(sm, true);
-    const raw = C.toGray(sm.data, sm.w, sm.h);
+    // semente colorida (milho…): contraste e nitidez medidos pela diferença de cor+brilho do fundo
+    const raw = sm.colored ? C.colorDistance(sm.data, sm.w, sm.h) : C.toGray(sm.data, sm.w, sm.h);
     const pol = $('polarity').value;
-    const dark = pol === 'auto' ? C.darkSeeds(C.flattenIllumination(raw, sm.w, sm.h), sm.w, sm.h) : pol === 'light';
-    let cs = C.referenceCandidates(raw, mask, sm.w, sm.h, { dark });
+    const dark = sm.colored ? true : pol === 'auto' ? C.darkSeeds(C.flattenIllumination(raw, sm.w, sm.h), sm.w, sm.h) : pol === 'light';
+    let cs = C.referenceCandidates(raw, mask, sm.w, sm.h, { dark, edgeSearch: sm.colored ? Math.max(2, Math.round(sm.w / 300)) : 0 });
     const maxA = Math.max(0, ...cs.map(c => c.blob.area));
     cs = cs.filter(c => c.blob.area >= 0.1 * maxA).slice(0, 60);   // ignora farelos/ruído na lista
     return cs.map(c => {
