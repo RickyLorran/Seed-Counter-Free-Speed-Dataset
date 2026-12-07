@@ -948,6 +948,8 @@
 
   // Pipeline completo: máscara → manchas → sementes separadas → classificação.
   // Tamanho típico = mediana das sementes desta foto (independe da altura da câmera).
+  // aglomerado = tamanho de 2+ sementes (big), ou grande e com formato que não é de semente (odd)
+  C.groupParams = { big: 1.85, odd: 1.45, oddSol: 0.88 };
   C.detectSeeds = function (mask, w, h, refs, opts) {
     opts = opts || {};
     const minArea = opts.minArea || 1, maxArea = opts.maxArea || Infinity;
@@ -1005,16 +1007,26 @@
       const asp = model.length ? med(model.map(c => c.fm[0].m)) : median(parts.map(p => p.f.aspect)) || 0.5;
       tA = Math.sqrt(typical / (Math.PI * asp)); tB = tA * asp;
     }
+    // conferência com o comprimento estimado da semente (opts.seedLen): numa pilha densa quase sem semente
+    // solta, as "soltas" são grupos e o tamanho típico sai várias vezes maior. Se o comprimento estimado é
+    // plausível (menor que 15% da foto) e o típico passou de 2,5× o tamanho que ele indica, vale o do comprimento.
+    if (opts.seedLen > 3 && opts.seedLen < 0.15 * Math.min(w, h)) {
+      const asp = singles.length >= 3 ? tB / tA : model.length ? med(model.map(c => c.fm[0].m)) : 0.6;
+      const aL = opts.seedLen / 2, bL = aL * Math.min(1, Math.max(0.3, asp)), typL = Math.PI * aL * bL;
+      if (singles.length < 3 ? typical > 1.6 * typL : typical > 2.5 * typL) { typical = typL; tA = aL; tB = bL; }
+    }
     const out = [];
+    out.typical = typical;
     const pushPart = (blob, status, label) => out.push({ x0: blob.x0, y0: blob.y0, x1: blob.x1, y1: blob.y1, status, label, area: blob.area });
     for (const p of parts) {
       const ratio = p.blob.area / typical;
       // aglomerado que não separou: encaixa moldes do tamanho típico; último recurso, k-means por área
       // só é aglomerado se o tamanho for de 2+ sementes, ou se for grande E o formato não for de semente
       const tAsp = tB / tA;
-      const oddShape = p.f.solidity < 0.88 || Math.abs(p.f.aspect - tAsp) / tAsp > 0.3;
-      if (opts.useSize && opts.split !== false && (ratio >= 1.85 || (ratio >= 1.45 && oddShape))) {
-        const n = Math.min(400, Math.round(ratio * 1.25) + 2);
+      const G = C.groupParams;
+      const oddShape = p.f.solidity < G.oddSol || Math.abs(p.f.aspect - tAsp) / tAsp > 0.3;
+      if (opts.useSize && opts.split !== false && (ratio >= G.big || (ratio >= G.odd && oddShape))) {
+        const n = Math.min(3000, Math.round(ratio * 1.25) + 2);   // limite alto: uma bandeja cheia pode ser um único monte de centenas de sementes
         const fit = C.fitEllipses(p.blob, w, tA, tB, n);
         if (fit.length >= 2) { fit.forEach(b => pushPart(b, 'grupo', p.label)); continue; }
         if (ratio >= 1.6 && (!refs.length || p.dist > maxDist * 0.6)) {

@@ -784,13 +784,16 @@
     if (usingModel()) return detectWithModel(im);
     let sm = await getSmall(im);
     let mask = segmentInRoi(im, sm);
+    let seedLen = sm.seedLen;
     // sementes pequenas na foto: refaz em resolução maior (até a original) para enxergar as frestas entre elas
     const big = Math.max(im.w, im.h);
     if (sm.seedLen > 6 && sm.seedLen < SEED_PX && sm.f < 1) {
       const want = Math.min(big, Math.round(sm.side * SEED_PX / sm.seedLen), Math.floor(Math.sqrt(MAXPIX * big / Math.min(im.w, im.h))));
       if (want > sm.side * 1.15) {
         busy(true, 'Sementes pequenas: analisando em resolução maior…'); await tick();
+        const L0 = sm.seedLen, f0 = sm.f;   // comprimento medido na 1ª análise (mais confiável)
         sm = await getSmall(im, want); mask = segmentInRoi(im, sm);
+        seedLen = L0 * sm.f / f0;           // … levado para a nova escala
       }
     }
     const f2 = sm.f * sm.f;
@@ -800,6 +803,7 @@
     const res = C.detectSeeds(mask, sm.w, sm.h, refs, {
       minArea: minA, maxArea: maxA, useSize: $('useSize').checked, tol: +$('rigor').value / 10,
       split: $('splitOn').checked, sens: 0.75 - 0.006 * +$('splitSens').value,   // mais força = proeminência menor exigida
+      seedLen,   // comprimento estimado da semente: confere o tamanho típico em pilhas densas
     });
     const inv = 1 / sm.f, out = [];
     let rej = 0;
