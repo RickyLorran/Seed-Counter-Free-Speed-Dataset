@@ -24,8 +24,11 @@ e conte sementes automaticamente, até ao vivo pela webcam.<br>
   - corta sementes grudadas;
   - aprende o formato a partir de fotos de referência.
 - **Ferramentas de anotação:** varinha mágica, caixas manuais, classes, ficha de dados e aviso de caixas duplicadas.
+- **Área útil:** desenhe a bandeja e só o que está dentro é contado.
 - **Exportar o ZIP no formato YOLO**, pronto para treinar.
 - **Treinar no Google Colab** com YOLO26, YOLO11 ou YOLOv8 (tamanhos n a x). O caderno é explicado para quem nunca programou.
+  - Ele **mede o tamanho das suas sementes** e escolhe sozinho entre treinar com a foto inteira ou com **recortes na resolução original**, o melhor para sementes pequenas e bandejas cheias.
+  - O Seed Counter lê essa escolha do próprio arquivo do modelo e conta do mesmo jeito.
 - **Usar o modelo treinado** (`.onnx`) dentro do app, com o botão roxo **SELECIONAR COM MODELO**. Usa a placa de vídeo quando o computador tem uma.
 - **Contar ao vivo** pela webcam ou pela câmera do celular, e capturar quadros para anotar.
 - **Funciona no PC, no celular (Android) e como programa de Windows.**

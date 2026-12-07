@@ -641,6 +641,7 @@
     if (im.roi && im.roi.length >= 3) {
       const xs = im.roi.map(p => p[0]), ys = im.roi.map(p => p[1]);
       bounds = { X0: Math.max(0, Math.floor(Math.min(...xs))), Y0: Math.max(0, Math.floor(Math.min(...ys))), X1: Math.min(w, Math.ceil(Math.max(...xs))), Y1: Math.min(h, Math.ceil(Math.max(...ys))) };
+      if (bounds.X1 - bounds.X0 < 8 || bounds.Y1 - bounds.Y0 < 8) bounds = null;   // área fora da foto: usa a foto inteira
     }
     const onTile = MODEL.cfg.tile ? async (k, n) => { busy(true, `Modelo em recortes na resolução original: ${k + 1} de ${n}…`); await tick(); } : null;
     const dets = await runModel(full, w, h, conf, { bounds, onTile });
@@ -846,7 +847,9 @@
     if (im === cur()) buildMaskOverlay(mask, sm);
     im.boxes = im.boxes.filter(b => b.status === 'manual').concat(out);
     // sem área útil e "semente" do tamanho de meia foto: a bandeja/mesa está confundindo a análise
-    const noRoiHint = (!im.roi || im.roi.length < 3) && seedLen > 0.15 * Math.min(sm.w, sm.h);
+    // (close-up com sementes grandes de verdade não entra: poucas caixas, quase nenhuma de "grupo")
+    const nGrupo = out.filter(b => b.status === 'grupo').length;
+    const noRoiHint = (!im.roi || im.roi.length < 3) && seedLen > 0.15 * Math.min(sm.w, sm.h) && out.length > 50 && nGrupo > 0.5 * out.length;
     return { n: out.length, rej, hint: noRoiHint };
   }
   function buildMaskOverlay(mask, sm) {

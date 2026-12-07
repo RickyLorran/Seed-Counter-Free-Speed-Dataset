@@ -10,3 +10,4 @@ tests/fixtures/*.png
 tests/fixtures/*.heic
 tests/fixtures/modelo/
 tests/fixtures/milho/
+__pycache__/
