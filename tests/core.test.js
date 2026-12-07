@@ -462,3 +462,45 @@ test('fora da área vira cor da bandeja: objetos fora não são detectados', () 
   for (let i = 0; i < r.mask.length; i++) r.mask[i] &= inside[i];
   assert.equal(C.components(r.mask, w, h, 30).length, 2);
 });
+test('sementes coloridas: faixa cinza (parede/sombra da bandeja) não vira semente', () => {
+  const w = 240, h = 180, d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4; let c = [245, 245, 243];
+    if (y < 22) c = [150, 152, 155];                                                  // parede cinza no topo
+    for (const [cx, cy] of [[60, 90], [120, 100], [180, 80]]) {
+      const ex = (x - cx) / 22, ey = (y - cy) / 14; if (ex * ex + ey * ey <= 1) c = [240, 160, 40];   // milho
+    }
+    d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+  }
+  const r = C.segmentSeeds(d, w, h, {});
+  assert.ok(r.colored);
+  assert.equal(C.components(r.mask, w, h, 30).length, 3, 'só os 3 milhos');
+});
+test('sementes amarelas: borda azul da bandeja (tom oposto) não vira semente', () => {
+  const w = 240, h = 180, d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4; let c = [245, 245, 243];
+    if (x > 215 && y > 40 && y < 140) c = [40, 110, 190];                             // borda azul
+    for (const [cx, cy] of [[60, 90], [120, 100], [170, 70]]) {
+      const ex = (x - cx) / 22, ey = (y - cy) / 14; if (ex * ex + ey * ey <= 1) c = [240, 160, 40];
+    }
+    d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+  }
+  const r = C.segmentSeeds(d, w, h, {});
+  assert.equal(C.components(r.mask, w, h, 30).length, 3, 'só os 3 milhos');
+});
+test('milho encostado na parede cinza: a parede grudada sai, a semente fica', () => {
+  const w = 240, h = 180, d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4; let c = [245, 245, 243];
+    if (x > 200) c = [150, 152, 155];                                                  // parede cinza à direita
+    const ex = (x - 180) / 22, ey = (y - 90) / 14; if (ex * ex + ey * ey <= 1) c = [240, 160, 40];   // milho encostado
+    const fx = (x - 80) / 22, fy = (y - 90) / 14; if (fx * fx + fy * fy <= 1) c = [240, 160, 40];
+    d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+  }
+  const r = C.segmentSeeds(d, w, h, {});
+  const bl = C.components(r.mask, w, h, 30);
+  assert.equal(bl.length, 2, 'duas sementes');
+  const big = Math.max(...bl.map(b => b.area)), seed = Math.PI * 22 * 14;
+  assert.ok(big < seed * 1.4, 'a semente encostada não leva a parede junto: ' + big + ' × ' + Math.round(seed));
+});

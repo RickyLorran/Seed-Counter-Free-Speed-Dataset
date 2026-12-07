@@ -266,7 +266,7 @@
   // brilho do fundo branco, mas ainda "coloridas" — o brilho sozinho corta a semente.
   // Sombras e reflexos são cinzentos (sem croma), então continuam fora. Devolve null quando a cor
   // não ajuda (fundo muito colorido/desigual, ou objetos sem cor, como sementes pretas).
-  C.chromaParams = { low: 12, lowMin: 20, reach: 0.06, cap: 40 };
+  C.chromaParams = { low: 12, lowMin: 20, reach: 0.06, cap: 40, minColorFrac: 0.3, nearFrac: 0.003 };
   C.chromaMask = function (rgba, w, h) {
     const n = w * h, A = new Float32Array(n), B = new Float32Array(n);
     for (let i = 0, j = 0; i < n; i++, j += 4) {
@@ -285,7 +285,7 @@
     // ruído de cor do fundo (na borda): o limiar fica acima dele
     const bd = []; for (let k = 0; k < ba.length; k++) bd.push(Math.min(255, Math.hypot(ba[k] - a0, bb[k] - b0) * 2));
     bd.sort((x, y) => x - y);
-    const noise = bd[Math.floor(bd.length * 0.9)];
+    const noise = bd[Math.floor(bd.length * 0.75)];   // 75%: um pedaço colorido na beirada (borda da bandeja) não estraga a medida
     if (noise > 40) return null;                         // fundo colorido/desigual: cor não é confiável
     // limiar 'bem colorido': Otsu, mas no máximo C.chromaParams.cap (germe creme é pouco saturado, mas é semente)
     const t = Math.max(Math.min(C.otsu(d), C.chromaParams.cap), noise + 18, 24);
@@ -293,6 +293,7 @@
     for (let i = 0; i < n; i++) if (d[i] > t) { m[i] = 1; cnt++; }
     const frac = cnt / n;
     if (frac < 0.002 || frac > 0.85) return null;
+    m.A = A; m.B = B; m.a0 = a0; m.b0 = b0; m.D = d;   // cor de cada pixel e força da cor (para comparar manchas)
     // histerese: a partir da parte bem colorida, cresce para vizinhos levemente coloridos
     // (ombros esbranquiçados, ponta da semente) — sem pular para o fundo, que fica abaixo do limiar baixo
     // limite de alcance: no máximo uma faixa estreita além da parte bem colorida (sombras e reflexos
@@ -333,11 +334,49 @@
     return out;
   };
 
+  // Sementes coloridas: descarta manchas quase sem cor (parede, sombra) e manchas de tom OPOSTO ao das
+  // sementes (borda azul da bandeja num lote de milho amarelo). Tons parecidos (amarelo/laranja/vermelho) ficam.
+  // dilatação quadrada de raio r (soma acumulada): 1 onde houver algum pixel ligado a até r px
+  C.boxDilate = function (mask, w, h, r) {
+    const W = w + 1, I = new Int32Array(W * (h + 1)), out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += mask[y * w + x] ? 1 : 0; I[(y + 1) * W + x + 1] = I[y * W + x + 1] + row; } }
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+        out[y * w + x] = I[y1 * W + x1] - I[y0 * W + x1] - I[y1 * W + x0] + I[y0 * W + x0] > 0 ? 1 : 0;
+      }
+    }
+    return out;
+  };
+  C.dropGrayBlobs = function (m, cm, w, h, minFrac, col) {
+    col = col || cm;   // col: imagem com a cor (A/B) de cada pixel
+    const blobs = C.components(m, w, h, 1), info = [];
+    for (const b of blobs) {
+      let c = 0, sa = 0, sb = 0;
+      for (const p of b.pixels) if (cm[p]) { c++; if (col.A) { sa += col.A[p] - col.a0; sb += col.B[p] - col.b0; } }
+      info.push({ b, frac: c / b.area, ang: Math.atan2(sb, sa) });
+    }
+    let typ = null;
+    const colored = info.filter(i => i.frac >= minFrac);
+    if (col.A && colored.length) {   // tom típico: média circular ponderada pela área
+      let x = 0, y = 0; for (const i of colored) { x += Math.cos(i.ang) * i.b.area; y += Math.sin(i.ang) * i.b.area; }
+      typ = Math.atan2(y, x);
+    }
+    let n = 0;
+    for (const i of info) {
+      const off = typ != null && i.frac >= minFrac && Math.cos(i.ang - typ) < 0;
+      if (i.frac < minFrac || off) { for (const p of i.b.pixels) m[p] = 0; n++; }
+    }
+    return n;
+  };
   C.mergeColorParts = function (m, cm, w, h) {
-    let inG = 0, both = 0;
-    for (let i = 0; i < m.length; i++) if (m[i]) { inG++; if (cm[i]) both++; }
-    if (!inG || both / inG < 0.5) return false;          // as sementes achadas não são coloridas
-    const gb = C.components(m, w, h, 1).map(b => b.area).sort((x, y) => x - y);
+    // coloridas = a mancha TÍPICA (mediana) é colorida; uma parede/sombra grande e cinza não muda a decisão
+    const comps = C.components(m, w, h, 20);
+    if (!comps.length) return false;
+    const fr = comps.map(b => { let c = 0; for (const p of b.pixels) c += cm[p]; return c / b.area; }).sort((x, y) => x - y);
+    if (fr[fr.length >> 1] < 0.5) return false;   // menos da metade das manchas é colorida: sementes não são coloridas
+    const gb = comps.map(b => b.area).sort((x, y) => x - y);
     const typ = gb.length ? gb[gb.length >> 1] : 0;
     for (const b of C.components(cm, w, h, 1)) {
       let touch = b.area >= 0.3 * typ;
@@ -363,6 +402,21 @@
     // partes da semente com o brilho do fundo, mas com cor (germe do milho, ponta clara): também são semente
     const cm = opts.color === false ? null : C.chromaMask(rgba, w, h);
     const colored = cm ? C.mergeColorParts(m, cm, w, h) : false;
+    // sementes coloridas: mancha quase sem cor (parede da bandeja, sombra, borda) não é semente
+    if (colored && !opts.fillAll) {
+      // âncora = cor FORTE, típica das sementes (milho amarelo). Reflexo amarelado em parede/sombra tem cor fraca.
+      // Fica na máscara só o que estiver colado (raio pequeno, fixo pela foto) a uma parte de cor forte:
+      // parede/sombra grudada numa semente sai; germe e ponta clara da própria semente ficam.
+      const D = cm.D, vals = [];
+      for (let i = 0; i < D.length; i += 7) if (cm[i]) vals.push(D[i]);
+      vals.sort((x, y) => x - y);
+      const strongT = Math.max(24, 0.4 * (vals.length ? vals[vals.length >> 1] : 0));
+      const strong = new Uint8Array(D.length);
+      for (let i = 0; i < D.length; i++) strong[i] = D[i] > strongT ? 1 : 0;
+      const near = C.boxDilate(strong, w, h, Math.max(2, Math.round(Math.max(w, h) * C.chromaParams.nearFrac)));
+      for (let i = 0; i < m.length; i++) if (!near[i]) m[i] = 0;
+      C.dropGrayBlobs(m, strong, w, h, C.chromaParams.minColorFrac, cm);
+    }
     // referência (uma semente grande na foto): contorno mais suave, senão dentes da ponta (milho) parecem duas sementes
     const sr = Math.max(1, Math.round(Math.max(w, h) / 600));
     m = C.smoothMask(m, w, h, opts.fillAll && colored && L > 30 ? Math.max(sr, Math.round(L * 0.03)) : sr);
