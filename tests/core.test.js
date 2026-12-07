@@ -537,3 +537,17 @@ test('junção dos recortes: semente na sobreposição conta 1 vez; pedaço cort
   assert.ok(bd[0].edge && bd[1].edge);
   assert.equal(C.mergeTiles(bd).length, 1);
 });
+test('recorte RGBA e aviso de escala', () => {
+  const W = 4, H = 3, d = new Uint8ClampedArray(W * H * 4).map((_, i) => i % 256);
+  const c = C.cropRGBA(d, W, 1, 1, 2, 2);
+  assert.deepEqual(Array.from(c.slice(0, 4)), Array.from(d.slice((1 * W + 1) * 4, (1 * W + 1) * 4 + 4)));
+  assert.deepEqual(Array.from(c.slice(8, 12)), Array.from(d.slice((2 * W + 1) * 4, (2 * W + 1) * 4 + 4)));
+  const dets = Array.from({ length: 9 }, (_, i) => ({ x0: 0, y0: 0, x1: 160, y1: 100 }));
+  assert.equal(C.scaleRatio(dets, 2560, 1440, { tile: 640, seed_px: 80 }), 2);
+  assert.equal(C.scaleRatio(dets, 2560, 1440, { tile: 0, seed_rel: 0.0625 }), 1);
+  assert.equal(C.scaleRatio(dets.slice(0, 3), 2560, 1440, { tile: 640, seed_px: 80 }), null);
+  assert.equal(C.scaleRatio(dets, 2560, 1440, {}), null);   // modelo antigo, sem a informação
+  const cfg = C.modelConfigFromMeta({ imgsz: '[640, 640]', anotador_tile: '640', anotador_overlap: '139', anotador_seed_px: '80.0', anotador_seed_rel: '0.03125', anotador_iou: '0.5' });
+  assert.equal(cfg.iou, 0.5);
+  assert.deepEqual([cfg.tile, cfg.overlap, cfg.seed_px, cfg.seed_rel], [640, 139, 80, 0.03125]);
+});

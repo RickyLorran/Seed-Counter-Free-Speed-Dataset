@@ -31,7 +31,7 @@
   };
 
   // ---------- utilidades ----------
-  function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2600); }
+  function toast(msg, ms) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), ms || 2600); }
   function busy(on, msg) { $('busy').classList.toggle('show', on); if (msg) $('busyMsg').textContent = msg; }
   const tick = () => new Promise(r => setTimeout(r, 0));
   // Fotos de iPhone (HEIC/HEIF): Chrome/Edge no Windows não abrem; convertemos para JPG no navegador.
@@ -569,7 +569,7 @@
       $('modelOn').style.display = 'flex';
       $('modelInfo').innerHTML = '';
       const b = document.createElement('b'); b.textContent = onnx.name;
-      $('modelInfo').append('✅ ', b, ` · ${cfg.imgsz}px · ${ep === 'webgpu' ? 'placa de vídeo' : 'processador'} · classes: ${cfg.classes.join(', ')}` + (cfg.modelo_base ? ` · base ${cfg.modelo_base}` : '') + (cfg.conf != null && (js || cfg.conf !== 0.25) ? ` · certeza calibrada ${Math.round(cfg.conf * 100)}%` : ''));
+      $('modelInfo').append('✅ ', b, ` · ${cfg.tile ? `recortes de ${cfg.tile}px na resolução original` : cfg.imgsz + 'px'} · ${ep === 'webgpu' ? 'placa de vídeo' : 'processador'} · classes: ${cfg.classes.join(', ')}` + (cfg.modelo_base ? ` · base ${cfg.modelo_base}` : '') + (cfg.conf != null && (js || cfg.conf !== 0.25) ? ` · certeza calibrada ${Math.round(cfg.conf * 100)}%` : ''));
       toast('Modelo carregado — use o botão roxo SELECIONAR COM MODELO');
     } catch (e) { toast('Não consegui carregar o modelo: ' + (e && e.message || e)); }
     finally { busy(false); }
@@ -591,15 +591,33 @@
   }
   // roda o modelo numa imagem RGBA (foto ou quadro da câmera) → caixas em pixels da imagem
   let modelBusy = Promise.resolve();
-  function runModel(rgba, w, h, conf) {
-    const job = modelBusy.then(async () => {
-      const cfg = MODEL.cfg, Sz = cfg.imgsz;
-      const L = C.letterboxImage(rgba, w, h, Sz);   // redução igual à do OpenCV (a mesma do treino)
-      const input = new window.ort.Tensor('float32', C.toCHW(L.data, Sz), [1, 3, Sz, Sz]);
-      const out = await MODEL.session.run({ [MODEL.session.inputNames[0]]: input });
-      const o = out[MODEL.session.outputNames[0]];
-      return C.decodeYolo(o.data, o.dims, { conf, iou: 0.7, lb: L.lb, maxDet: cfg.max_det });   // 0,7 = padrão da Ultralytics
-    });
+  async function runOnce(rgba, w, h, conf) {
+    const cfg = MODEL.cfg, Sz = cfg.imgsz;
+    const L = C.letterboxImage(rgba, w, h, Sz);   // redução igual à do OpenCV (a mesma do treino)
+    const input = new window.ort.Tensor('float32', C.toCHW(L.data, Sz), [1, 3, Sz, Sz]);
+    const out = await MODEL.session.run({ [MODEL.session.inputNames[0]]: input });
+    const o = out[MODEL.session.outputNames[0]];
+    // supressão de caixas sobrepostas: o valor do treino (gravado no .onnx pelo caderno); modelos antigos: 0,7
+    return C.decodeYolo(o.data, o.dims, { conf, iou: cfg.iou || 0.7, lb: L.lb, maxDet: cfg.max_det });
+  }
+  // modelo treinado em recortes: a foto é analisada em pedaços na resolução ORIGINAL (mesma regra do Colab)
+  async function runTiled(rgba, w, h, conf, bounds, onTile) {
+    const cfg = MODEL.cfg, T = cfg.tile, dets = [];
+    const b = bounds || { X0: 0, Y0: 0, X1: w, Y1: h };
+    const plan = C.tilePlan(b, T, cfg.overlap || Math.round(T * 0.2));
+    for (let k = 0; k < plan.length; k++) {
+      const t = plan[k];
+      if (onTile) await onTile(k, plan.length);
+      for (const d of await runOnce(C.cropRGBA(rgba, w, t.x, t.y, t.w, t.h), t.w, t.h, conf)) {
+        const g = { x0: d.x0 + t.x, y0: d.y0 + t.y, x1: d.x1 + t.x, y1: d.y1 + t.y, score: d.score, cls: d.cls };
+        g.edge = C.tileEdge(g, t, b); dets.push(g);
+      }
+    }
+    return C.mergeTiles(dets);
+  }
+  function runModel(rgba, w, h, conf, opts) {
+    opts = opts || {};
+    const job = modelBusy.then(() => MODEL.cfg.tile ? runTiled(rgba, w, h, conf, opts.bounds, opts.onTile) : runOnce(rgba, w, h, conf));
     modelBusy = job.catch(() => {});   // uma execução por vez
     return job;
   }
@@ -618,10 +636,20 @@
     const full = cx.getImageData(0, 0, bm.width, bm.height).data; bm.close && bm.close();
     const w = c.width, h = c.height; c.width = c.height = 1;   // libera memória
     const conf = +$('modelConf').value / 100;
-    const boxes = boxesFromDets(await runModel(full, w, h, conf), im, conf).filter(b => inRoi(im, b));
+    // com área útil, só os recortes que cobrem o retângulo dela
+    let bounds = null;
+    if (im.roi && im.roi.length >= 3) {
+      const xs = im.roi.map(p => p[0]), ys = im.roi.map(p => p[1]);
+      bounds = { X0: Math.max(0, Math.floor(Math.min(...xs))), Y0: Math.max(0, Math.floor(Math.min(...ys))), X1: Math.min(w, Math.ceil(Math.max(...xs))), Y1: Math.min(h, Math.ceil(Math.max(...ys))) };
+    }
+    const onTile = MODEL.cfg.tile ? async (k, n) => { busy(true, `Modelo em recortes na resolução original: ${k + 1} de ${n}…`); await tick(); } : null;
+    const dets = await runModel(full, w, h, conf, { bounds, onTile });
+    const boxes = boxesFromDets(dets, im, conf).filter(b => inRoi(im, b));
     im.boxes = im.boxes.filter(b => b.status === 'manual').concat(boxes);
     im.estimate = 0;
-    return { n: boxes.length, rej: 0 };
+    const sr = C.scaleRatio(dets, w, h, MODEL.cfg);
+    im.scaleWarn = sr && (sr < 0.65 || sr > 1.55) ? sr : null;
+    return { n: boxes.length, rej: 0, scale: im.scaleWarn };
   }
   // ---------- contagem ao vivo pela webcam ----------
   const LV = { on: false, paused: false, stream: null, last: null, hist: [], frame: null, ms: 0 };
@@ -669,6 +697,7 @@
     const conf = +$('modelConf').value / 100, t = performance.now();
     const dets = await runModel(f.data, f.w, f.h, conf);
     LV.ms = performance.now() - t; LV.frame = f;
+    const sr = C.scaleRatio(dets, f.w, f.h, MODEL.cfg); LV.scale = sr && (sr < 0.65 || sr > 1.55) ? sr : null;
     LV.last = { dets, w: f.w, h: f.h, conf };
     LV.hist.push(dets.length); if (LV.hist.length > 5) LV.hist.shift();
     drawLive(); return LV.last;
@@ -690,7 +719,7 @@
     $('liveN').textContent = r ? r.dets.length : '–';
     const avg = LV.hist.length ? Math.round(LV.hist.reduce((a, b) => a + b, 0) / LV.hist.length) : null;
     $('liveAvg').textContent = avg != null && LV.hist.length > 1 ? `média dos últimos ${LV.hist.length} quadros: ${avg}` : '';
-    $('liveSpeed').textContent = r ? `${(LV.ms / 1000).toFixed(LV.ms < 1000 ? 2 : 1).replace('.', ',')} s por quadro · ${MODEL.ep === 'webgpu' ? 'placa de vídeo' : 'processador'}` : '';
+    $('liveSpeed').textContent = r ? `${(LV.ms / 1000).toFixed(LV.ms < 1000 ? 2 : 1).replace('.', ',')} s por quadro · ${MODEL.ep === 'webgpu' ? 'placa de vídeo' : 'processador'}${MODEL.cfg.tile ? ' · recortes' : ''}` + (LV.scale ? ` · ⚠️ sementes ${LV.scale > 1 ? 'maiores' : 'menores'} que no treino: ajuste a distância da câmera` : '') : '';
     if (!r) return;
     // vídeo em "contain": mesma conta para posicionar as caixas
     const s = Math.min(W / r.w, H / r.h), ox = (W - r.w * s) / 2, oy = (H - r.h * s) / 2;
@@ -816,7 +845,9 @@
     im.estimate = res.estimate;
     if (im === cur()) buildMaskOverlay(mask, sm);
     im.boxes = im.boxes.filter(b => b.status === 'manual').concat(out);
-    return { n: out.length, rej };
+    // sem área útil e "semente" do tamanho de meia foto: a bandeja/mesa está confundindo a análise
+    const noRoiHint = (!im.roi || im.roi.length < 3) && seedLen > 0.15 * Math.min(sm.w, sm.h);
+    return { n: out.length, rej, hint: noRoiHint };
   }
   function buildMaskOverlay(mask, sm) {
     const c = document.createElement('canvas'); c.width = sm.w; c.height = sm.h;
@@ -824,25 +855,28 @@
     for (let i = 0; i < mask.length; i++) if (mask[i]) { id.data[i * 4] = 255; id.data[i * 4 + 1] = 0; id.data[i * 4 + 2] = 200; id.data[i * 4 + 3] = 110; }
     cx.putImageData(id, 0, 0); S.mask = { canvas: c };
   }
+  // aviso de escala: a semente na foto está bem maior/menor que nas fotos do treino do modelo
+  const scaleMsg = r => `⚠️ as sementes desta foto estão ~${r > 1 ? r.toFixed(1).replace('.', ',') + '× maiores' : (1 / r).toFixed(1).replace('.', ',') + '× menores'} que nas fotos do treino — a contagem pode errar. Fotografe na mesma distância do treino, ou treine com fotos assim.`;
   async function detectCurrent() {
     const im = cur(); if (!im) return toast('Carregue uma foto primeiro');
     pushUndo(); busy(true, 'Detectando…'); await tick();
     let r;
     try { r = await detect(im); } catch (e) { toast('Erro na detecção: ' + (e && e.message || e)); return; } finally { busy(false); } S.sel = -1; changed();
-    toast(`${r.n} sementes detectadas` + (r.rej ? ` · ${r.rej} manchas descartadas` : ''));
+    toast(`${r.n} sementes detectadas` + (r.rej ? ` · ${r.rej} manchas descartadas` : '') + (r.scale ? ' · ' + scaleMsg(r.scale) : '')
+      + (r.hint ? ' · ⚠️ a bandeja e o que está em volta estão confundindo a contagem: desenhe a ÁREA ÚTIL (tecla P) e detecte de novo' : ''), r.scale || r.hint ? 9000 : undefined);
   }
   async function detectAll() {
     const list = S.images.filter(i => i.include);
     if (!list.length) return toast('Nenhuma foto incluída');
-    let tot = 0;
+    let tot = 0, warn = 0, hint = 0;
     try {
     for (let k = 0; k < list.length; k++) {
       busy(true, `Detectando ${k + 1}/${list.length}…`); await tick();
       list[k].undo.push(JSON.stringify(list[k].boxes));
-      tot += (await detect(list[k])).n;
+      const r = await detect(list[k]); tot += r.n; if (r.scale) warn++; if (r.hint) hint++;
       if (list[k] !== cur()) list[k].small = null;
     }
-    } catch (e) { toast('Erro na detecção: ' + (e && e.message || e)); } finally { busy(false); } S.sel = -1; changed(); toast(`${tot} sementes em ${list.length} fotos`);
+    } catch (e) { toast('Erro na detecção: ' + (e && e.message || e)); } finally { busy(false); } S.sel = -1; changed(); toast(`${tot} sementes em ${list.length} fotos` + (warn ? ` · ⚠️ em ${warn} foto(s) as sementes estão num tamanho bem diferente do treino — confira` : '') + (hint ? ` · ⚠️ em ${hint} foto(s) a bandeja está confundindo a contagem: desenhe a área útil` : ''), warn || hint ? 9000 : undefined);
   }
 
   // ---------- referências ----------
@@ -1208,4 +1242,5 @@
   if (saved && saved.images && saved.images.length) toast('Projeto anterior encontrado — carregue as mesmas fotos para continuar');
 
   window.__anotador = S; // para testes
+  window.__anotadorModelo = { runOnce: (d, w, h, c) => runOnce(d, w, h, c), cfg: () => MODEL.cfg };   // para testes
 })();

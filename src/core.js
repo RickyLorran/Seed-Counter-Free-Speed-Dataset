@@ -1026,7 +1026,9 @@
       const G = C.groupParams;
       const oddShape = p.f.solidity < G.oddSol || Math.abs(p.f.aspect - tAsp) / tAsp > 0.3;
       if (opts.useSize && opts.split !== false && (ratio >= G.big || (ratio >= G.odd && oddShape))) {
-        const n = Math.min(3000, Math.round(ratio * 1.25) + 2);   // limite alto: uma bandeja cheia pode ser um único monte de centenas de sementes
+        // bandeja cheia pode ser um único monte de centenas de sementes (até ~1200); acima disso não é monte
+        // de sementes (mesa, madeira, foto sem área útil): limite antigo, para não travar
+        const n = ratio <= 1200 ? Math.min(3000, Math.round(ratio * 1.25) + 2) : 400;
         const fit = C.fitEllipses(p.blob, w, tA, tB, n);
         if (fit.length >= 2) { fit.forEach(b => pushPart(b, 'grupo', p.label)); continue; }
         if (ratio >= 1.6 && (!refs.length || p.dist > maxDist * 0.6)) {
@@ -1184,6 +1186,18 @@
     return (t.x > bounds.X0 && d.x0 <= t.x + m) || (t.y > bounds.Y0 && d.y0 <= t.y + m) ||
            (t.x + t.w < bounds.X1 && d.x1 >= t.x + t.w - m) || (t.y + t.h < bounds.Y1 && d.y1 >= t.y + t.h - m);
   };
+  C.cropRGBA = function (rgba, W, x, y, w, h) {
+    const out = new Uint8ClampedArray(w * h * 4);
+    for (let r = 0; r < h; r++) out.set(rgba.subarray(((y + r) * W + x) * 4, ((y + r) * W + x + w) * 4), r * w * 4);
+    return out;
+  };
+  // semente da foto x semente do treino: >1 = maiores na foto. null se não dá para comparar
+  C.scaleRatio = function (dets, W, H, cfg) {
+    if (!dets || dets.length < 5) return null;
+    const L = dets.map(d => Math.max(d.x1 - d.x0, d.y1 - d.y0)).sort((a, b) => a - b), med = L[L.length >> 1];
+    const exp = cfg.tile ? cfg.seed_px : cfg.seed_rel ? cfg.seed_rel * Math.max(W, H) : null;
+    return exp ? med / exp : null;
+  };
   C.boxOverlap = function (a, b) {
     const ix = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), iy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
     if (ix <= 0 || iy <= 0) return { iou: 0, ios: 0 };
@@ -1286,6 +1300,9 @@
     }
     if (m.anotador_conf != null && !isNaN(+m.anotador_conf)) cfg.conf = +m.anotador_conf;
     if (m.anotador_max_det != null && !isNaN(+m.anotador_max_det)) cfg.max_det = +m.anotador_max_det;
+    // treino em recortes na resolução original (0 = foto inteira) e tamanho da semente no treino (aviso de escala)
+    for (const [k, f] of [['anotador_tile', 'tile'], ['anotador_overlap', 'overlap'], ['anotador_seed_px', 'seed_px'], ['anotador_seed_rel', 'seed_rel'], ['anotador_iou', 'iou']])
+      if (m[k] != null && !isNaN(+m[k])) cfg[f] = +m[k];
     return cfg;
   };
 

@@ -390,6 +390,7 @@ for c in cand:
     if f1 > melhor_f1 + 1e-9 or (abs(f1 - melhor_f1) <= 1e-9 and erro < melhor_erro):
         melhor_conf, melhor_f1, melhor_erro = c, f1, erro
 
+IOU_NMS = float(getattr(final.predictor.args, "iou", 0.7) or 0.7)   # regra de sobreposição usada pelo modelo (o Seed Counter usa a mesma)
 met = final.val(data=YAML, split="test", imgsz=IMG, max_det=DET_MAX, verbose=False, plots=False)
 M50 = float(met.box.map50)
 
@@ -443,7 +444,7 @@ open(os.path.join(PASTA, "relatorio.html"), "w", encoding="utf-8").write("<meta 
 with open(os.path.join(PASTA, "contagens_teste.csv"), "w", newline="", encoding="utf-8-sig") as f:
     w = csv.writer(f, delimiter=";"); w.writerow(["foto", "reais", "modelo", "diferenca_%"]); w.writerows(linhas)
 json.dump({"modelo_base": PESOS_BASE, "imgsz": IMG, "conf": melhor_conf, "max_det": DET_MAX, "classes": classes,
-           "tile": TILE, "overlap": OV, "seed_px": round(SEMENTE_PX, 1), "seed_rel": round(SEMENTE_PX / LADO, 5),
+           "tile": TILE, "overlap": OV, "iou": IOU_NMS, "seed_px": round(SEMENTE_PX, 1), "seed_rel": round(SEMENTE_PX / LADO, 5),
            "precisao": P, "recall": R, "map50": M50, "erro_contagem_pct": erro_medio},
           open(os.path.join(PASTA, "config_modelo.json"), "w"), ensure_ascii=False, indent=1)
 ''')
@@ -463,7 +464,7 @@ try:
     mo = onnx.load(cam)
     cfgm = json.load(open(os.path.join(PASTA, "config_modelo.json")))
     for k, v in (("anotador_conf", cfgm["conf"]), ("anotador_max_det", cfgm["max_det"]), ("anotador_tile", cfgm["tile"]),
-                 ("anotador_overlap", cfgm["overlap"]), ("anotador_seed_px", cfgm["seed_px"]), ("anotador_seed_rel", cfgm["seed_rel"])):
+                 ("anotador_overlap", cfgm["overlap"]), ("anotador_iou", cfgm["iou"]), ("anotador_seed_px", cfgm["seed_px"]), ("anotador_seed_rel", cfgm["seed_rel"])):
         e = mo.metadata_props.add(); e.key = k; e.value = str(v)
     onnx.save(mo, os.path.join(PASTA, "modelo_sementes.onnx"))
     ok("Versão universal salva: modelo_sementes.onnx — é este arquivo que você insere no Seed Counter")

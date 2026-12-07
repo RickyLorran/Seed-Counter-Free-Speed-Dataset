@@ -18,7 +18,7 @@ with sync_playwright() as p:
     pg.set_input_files('#inImgs', ref)
     pg.wait_for_function(idle, timeout=60000); pg.wait_for_timeout(300)
     pg.click('#btnModelSel'); pg.wait_for_function(idle, timeout=300000); pg.wait_for_timeout(300)
-    LS = '() => { const k = Object.keys(localStorage).find(k => /projeto|anotador/i.test(k) && !/exibicao/.test(k)); const s = JSON.parse(localStorage.getItem(k) || "{}"); return (s.images||[]).map(i=>[i.name,(i.boxes||[]).length]); }'
+    LS = '() => window.__anotador.images.map(i => [i.name, i.boxes.length])'
     print('foto (mesma imagem):', pg.evaluate(LS))
     pg.click('#btnLive')
     t = time.time(); counts = []

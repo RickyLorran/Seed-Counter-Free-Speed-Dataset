@@ -15,8 +15,10 @@ with sync_playwright() as p:
     res={}
     for idx,(name,poly) in enumerate(TRAYS.items()):
         pg.evaluate(f'document.querySelectorAll("#list .item")[{idx}].click()'); pg.wait_for_timeout(600)
+        import time as _t; t0=_t.time()
         pg.click('#btnDetect'); pg.wait_for_function(idle,timeout=180000); pg.wait_for_timeout(300)
-        sem=int(pg.inner_text('#hudCount')); pg.screenshot(path=f'/tmp/milho/area_sem_{idx}.png')
+        sem=int(pg.inner_text('#hudCount')); dt=_t.time()-t0
+        assert dt < 120, f'sem área útil demorou {dt:.0f}s (não pode travar)'; pg.screenshot(path=f'/tmp/milho/area_sem_{idx}.png')
         # desenha o polígono clicando na tela (converte coordenadas da foto para a tela)
         pg.keyboard.press('p')
         pts=pg.evaluate('''(poly)=>{const S=window.__anotador, r=document.getElementById("cv").getBoundingClientRect();
