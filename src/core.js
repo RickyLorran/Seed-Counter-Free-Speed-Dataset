@@ -1160,6 +1160,50 @@
   // Saída do YOLO → caixas na foto original. Aceita:
   //  • bruta [1, 4+nc, N] (cx, cy, w, h, notas por classe) — YOLOv8/11/26 exportados sem NMS → aplica NMS aqui;
   //  • end2end [1, N, 6] (x1, y1, x2, y2, nota, classe) — já sem repetições.
+  // ---------- Detecção em recortes (resolução original) ----------
+  // Mesma regra no Colab (colab/recortes.py): treino, calibração, relatório e app contam igual.
+  // Recortes T×T com sobreposição ov px dentro de bounds {X0,Y0,X1,Y1} (foto inteira ou retângulo da área útil).
+  C.tileStarts = function (a0, a1, T, ov) {
+    const L = a1 - a0;
+    if (L <= T) return [a0];
+    const step = Math.max(1, T - ov), out = [];
+    for (let p = a0; p + T < a1; p += step) out.push(p);
+    const last = a1 - T;
+    if (!out.length || out[out.length - 1] < last) out.push(last);
+    return out;
+  };
+  C.tilePlan = function (bounds, T, ov) {
+    const { X0, Y0, X1, Y1 } = bounds, out = [];
+    for (const y of C.tileStarts(Y0, Y1, T, ov)) for (const x of C.tileStarts(X0, X1, T, ov))
+      out.push({ x, y, w: Math.min(T, X1 - x), h: Math.min(T, Y1 - y) });
+    return out;
+  };
+  // caixa (já em coordenadas da foto) encostada numa borda INTERNA do recorte: o vizinho a vê inteira
+  C.tileEdge = function (d, t, bounds, m) {
+    m = m == null ? 2 : m;
+    return (t.x > bounds.X0 && d.x0 <= t.x + m) || (t.y > bounds.Y0 && d.y0 <= t.y + m) ||
+           (t.x + t.w < bounds.X1 && d.x1 >= t.x + t.w - m) || (t.y + t.h < bounds.Y1 && d.y1 >= t.y + t.h - m);
+  };
+  C.boxOverlap = function (a, b) {
+    const ix = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), iy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+    if (ix <= 0 || iy <= 0) return { iou: 0, ios: 0 };
+    const I = ix * iy, A = (a.x1 - a.x0) * (a.y1 - a.y0), B = (b.x1 - b.x0) * (b.y1 - b.y0);
+    return { iou: I / (A + B - I), ios: I / Math.min(A, B) };
+  };
+  // junta as caixas de todos os recortes: 1) as do miolo, com NMS (IoU ou "uma dentro da outra");
+  // 2) as de borda só entram onde nenhuma do miolo já cobre (semente maior que a sobreposição não se perde)
+  C.mergeTiles = function (dets, opts) {
+    opts = opts || {};
+    const iou = opts.iou != null ? opts.iou : 0.5, ios = opts.ios != null ? opts.ios : 0.8, cover = opts.cover != null ? opts.cover : 0.3;
+    const ord = (a, b) => b.score - a.score || a.i - b.i;
+    const L = dets.map((d, i) => Object.assign({ i }, d));
+    const inner = L.filter(d => !d.edge).sort(ord), edge = L.filter(d => d.edge).sort(ord), kept = [];
+    const clash = (d, th1, th2) => kept.some(k => { if (k.cls !== d.cls) return false; const o = C.boxOverlap(k, d); return o.iou > th1 || o.ios > th2; });
+    for (const d of inner) if (!clash(d, iou, ios)) kept.push(d);
+    for (const d of edge) if (!clash(d, iou, Math.min(ios, cover))) kept.push(d);
+    return kept.sort(ord).map(d => { const o = Object.assign({}, d); delete o.i; delete o.edge; return o; });
+  };
+
   C.decodeYolo = function (data, dims, opts) {
     const conf = opts.conf != null ? opts.conf : 0.25, iou = opts.iou != null ? opts.iou : 0.5, lb = opts.lb;
     const back = (x, y) => [(x - lb.px) / lb.r, (y - lb.py) / lb.r];

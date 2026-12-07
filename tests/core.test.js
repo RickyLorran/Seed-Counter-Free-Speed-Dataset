@@ -504,3 +504,36 @@ test('milho encostado na parede cinza: a parede grudada sai, a semente fica', ()
   const big = Math.max(...bl.map(b => b.area)), seed = Math.PI * 22 * 14;
   assert.ok(big < seed * 1.4, 'a semente encostada não leva a parede junto: ' + big + ' × ' + Math.round(seed));
 });
+
+// ---------- recortes ----------
+test('plano de recortes: cobre tudo, sobreposição mínima e último recorte encostado na borda', () => {
+  assert.deepEqual(C.tileStarts(0, 500, 640, 128), [0]);
+  assert.deepEqual(C.tileStarts(0, 2560, 960, 192), [0, 768, 1536, 1600]);
+  const plan = C.tilePlan({ X0: 0, Y0: 0, X1: 2560, Y1: 1440 }, 960, 192);
+  assert.equal(plan.length, 4 * 2);
+  for (const t of plan) { assert.ok(t.w === 960 && t.h === 960); assert.ok(t.x + t.w <= 2560 && t.y + t.h <= 1440); }
+  // cobertura: todo pixel em algum recorte
+  for (const [x, y] of [[0, 0], [2559, 1439], [1280, 720], [959, 500], [1599, 1000]])
+    assert.ok(plan.some(t => x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + t.h), `${x},${y}`);
+  // retângulo da área útil
+  const r = C.tilePlan({ X0: 500, Y0: 40, X1: 1900, Y1: 1400 }, 960, 192);
+  assert.ok(r.every(t => t.x >= 500 && t.y >= 40 && t.x + t.w <= 1900 && t.y + t.h <= 1400));
+});
+test('junção dos recortes: semente na sobreposição conta 1 vez; pedaço cortado na borda não conta', () => {
+  const b = { X0: 0, Y0: 0, X1: 2000, Y1: 1000 };
+  const tA = { x: 0, y: 0, w: 1000, h: 1000 }, tB = { x: 800, y: 0, w: 1000, h: 1000 };
+  const seedFullA = { x0: 850, y0: 100, x1: 930, y1: 150, score: 0.9, cls: 0 };       // dentro dos dois recortes
+  const seedFullB = { x0: 851, y0: 101, x1: 931, y1: 151, score: 0.85, cls: 0 };
+  const partialA = { x0: 960, y0: 500, x1: 999, y1: 550, score: 0.7, cls: 0 };         // cortada na borda de A
+  const wholeB = { x0: 960, y0: 500, x1: 1040, y1: 550, score: 0.88, cls: 0 };
+  const dets = [[seedFullA, tA], [seedFullB, tB], [partialA, tA], [wholeB, tB]].map(([d, t]) => Object.assign({}, d, { edge: C.tileEdge(d, t, b) }));
+  assert.ok(dets[2].edge && !dets[3].edge && !dets[0].edge);
+  const m = C.mergeTiles(dets);
+  assert.equal(m.length, 2);
+  assert.ok(m.some(d => d.x1 === 1040), 'fica a semente inteira');
+  // semente grande demais: encosta na borda nos dois recortes → não pode sumir
+  const big = [{ x0: 790, y0: 10, x1: 1010, y1: 60, score: 0.8, cls: 0 }, { x0: 792, y0: 12, x1: 1012, y1: 62, score: 0.75, cls: 0 }];
+  const bd = [Object.assign({}, big[0], { edge: C.tileEdge(big[0], tA, b) }), Object.assign({}, big[1], { edge: C.tileEdge(big[1], tB, b) })];
+  assert.ok(bd[0].edge && bd[1].edge);
+  assert.equal(C.mergeTiles(bd).length, 1);
+});
