@@ -436,3 +436,29 @@ test('girassol em papel com manchas amareladas: a cor NÃO entra (semente preta)
   const blobs = C.components(r.mask, w, h, 30);
   assert.equal(blobs.length, 1, 'só a semente, sem a mancha');
 });
+
+// ---------- área útil (polígono) ----------
+test('polígono: ponto dentro/fora e máscara com a área certa', () => {
+  const poly = [[10, 10], [90, 10], [90, 60], [10, 60]];
+  assert.ok(C.pointInPoly(50, 30, poly)); assert.ok(!C.pointInPoly(5, 30, poly)); assert.ok(!C.pointInPoly(50, 70, poly));
+  const m = C.polygonMask(poly, 100, 80);
+  const a = m.reduce((s, v) => s + v, 0);
+  assert.ok(Math.abs(a - 80 * 50) <= 100, 'área ' + a);
+  const tri = C.polygonMask([[0, 0], [100, 0], [0, 80]], 100, 80).reduce((s, v) => s + v, 0);
+  assert.ok(Math.abs(tri - 4000) < 120, 'triângulo ' + tri);
+});
+test('fora da área vira cor da bandeja: objetos fora não são detectados', () => {
+  const w = 200, h = 160, d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4; let c = [150, 100, 60];                             // madeira (fora)
+    if (x >= 30 && x < 170 && y >= 20 && y < 140) c = [245, 245, 245];             // bandeja branca
+    if (Math.hypot(x - 80, y - 80) < 12 || Math.hypot(x - 120, y - 60) < 12) c = [30, 30, 30];   // 2 sementes dentro
+    if (Math.hypot(x - 12, y - 12) < 8) c = [20, 20, 20];                          // "semente" na madeira
+    d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+  }
+  const poly = [[32, 22], [168, 22], [168, 138], [32, 138]];
+  const inside = C.polygonMask(poly, w, h), dd = C.fillOutside(d, w, h, inside);
+  const r = C.segmentSeeds(dd, w, h, {});
+  for (let i = 0; i < r.mask.length; i++) r.mask[i] &= inside[i];
+  assert.equal(C.components(r.mask, w, h, 30).length, 2);
+});

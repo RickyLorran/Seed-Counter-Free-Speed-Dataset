@@ -82,6 +82,7 @@
   const keyOf = f => f.name + '|' + f.size;
   const cur = () => S.images[S.cur];
 
+  window.addEventListener('pagehide', () => { if (save.t) { clearTimeout(save.t); try { localStorage.setItem(STORE_KEY, JSON.stringify(projectJSON())); } catch (e) { /* cheio */ } } });
   function save() {
     clearTimeout(save.t);
     save.t = setTimeout(() => {
@@ -95,7 +96,7 @@
     const loaded = {};
     const imgs = S.images.map(im => {
       loaded[im.key] = 1;
-      return { key: im.key, name: im.name, w: im.w, h: im.h, include: im.include, meta: im.meta,
+      return { key: im.key, name: im.name, w: im.w, h: im.h, include: im.include, meta: im.meta, roi: im.roi || null,
         boxes: im.boxes.map(b => ({ x0: r2(b.x0), y0: r2(b.y0), x1: r2(b.x1), y1: r2(b.y1), cls: b.cls, status: b.status })) };
     });
     Object.keys(savedImgs).forEach(k => { if (!loaded[k]) imgs.push(savedImgs[k]); });
@@ -113,7 +114,7 @@
     if (Array.isArray(p.fields)) S.fields = p.fields;
     if (Array.isArray(p.refs)) S.refs = p.refs;
     (p.images || []).forEach(i => { if (i && i.key) savedImgs[i.key] = i; });
-    S.images.forEach(im => { const o = savedImgs[im.key]; if (o) { im.boxes = o.boxes || []; im.meta = o.meta || {}; im.include = o.include !== false; } });
+    S.images.forEach(im => { const o = savedImgs[im.key]; if (o) { im.boxes = o.boxes || []; im.meta = o.meta || {}; im.include = o.include !== false; im.roi = o.roi || null; } });
   }
   if (saved) applyProject(saved);
 
@@ -134,7 +135,7 @@
       const o = prev[key];
       if (o) restored++;
       busy(true, `Lendo fotos ${S.images.length + 1}…`);
-      S.images.push({ key, name: f.name, file: f, w, h, include: o ? o.include !== false : true, boxes: o ? o.boxes || [] : [], meta: o ? o.meta || {} : {}, undo: [], small: null });
+      S.images.push({ key, name: f.name, file: f, w, h, include: o ? o.include !== false : true, boxes: o ? o.boxes || [] : [], meta: o ? o.meta || {} : {}, roi: o && o.roi || null, undo: [], small: null });
     }
     } finally { busy(false); }
     if (S.cur < 0 && S.images.length) await openImage(0); else renderList();
@@ -159,11 +160,11 @@
   async function openImage(i) {
     if (i < 0 || i >= S.images.length) return;
     S.images.forEach((im, j) => { if (j !== i && j !== S.cur) im.small = null; }); // libera memória
-    S.cur = i; S.sel = -1; S.mask = null;
+    S.cur = i; S.sel = -1; S.mask = null; RD.draft = null; RD.hover = null;
     const im = cur();
     if (S.bitmap && S.bitmap.close) S.bitmap.close();
     S.bitmap = await bitmapOf(im.file); S.bitmapKey = im.key;
-    $('empty').classList.add('hidden'); $('hud').style.display = '';
+    $('empty').classList.add('hidden'); $('hud').style.display = ''; updateRoiUi();
     fit(); renderList(); renderMeta(); updateSel(); draw();
   }
 
@@ -194,6 +195,7 @@
     ctx.drawImage(S.bitmap, 0, 0, im.w, im.h);
     if (S.mask && $('showMask').checked) ctx.drawImage(S.mask.canvas, 0, 0, im.w, im.h);
     const lw = 1.6 / S.view.s;
+    drawRoi(im, lw);
     ctx.font = `600 ${12 / S.view.s}px Barlow, system-ui, sans-serif`;
     OVL = C.overlapFlags(im.boxes, V.tol / 100);
     im.boxes.forEach((b, i) => {
@@ -233,6 +235,29 @@
       ctx.strokeRect(x0, y0, x1 - x0, y1 - y0); ctx.setLineDash([]);
     }
     updateHud();
+  }
+  // área útil: fora dela fica escurecido; com a ferramenta Área, mostra os pontos para ajustar
+  function drawRoi(im, lw) {
+    const poly = im.roi, editing = S.tool === 'roi';
+    if (poly && poly.length >= 3) {
+      ctx.beginPath(); ctx.rect(0, 0, im.w, im.h);
+      ctx.moveTo(poly[0][0], poly[0][1]); for (const [x, y] of poly.slice(1)) ctx.lineTo(x, y); ctx.closePath();
+      ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fill('evenodd');
+      ctx.beginPath(); ctx.moveTo(poly[0][0], poly[0][1]); for (const [x, y] of poly.slice(1)) ctx.lineTo(x, y); ctx.closePath();
+      ctx.lineWidth = lw * 1.6; ctx.strokeStyle = '#FACC15'; ctx.stroke();
+      if (editing && !RD.draft) for (const [x, y] of poly) dot(x, y, 6, '#FACC15');
+    }
+    if (RD.draft) {
+      const d = RD.draft;
+      ctx.beginPath(); ctx.moveTo(d[0][0], d[0][1]); for (const [x, y] of d.slice(1)) ctx.lineTo(x, y);
+      if (RD.hover) ctx.lineTo(RD.hover[0], RD.hover[1]);
+      ctx.lineWidth = lw * 1.6; ctx.strokeStyle = '#FACC15'; ctx.setLineDash([6 / S.view.s, 4 / S.view.s]); ctx.stroke(); ctx.setLineDash([]);
+      d.forEach(([x, y], k) => dot(x, y, k === 0 ? 8 : 5, k === 0 ? '#FFFFFF' : '#FACC15'));
+    }
+  }
+  function dot(x, y, rp, fill) {
+    ctx.beginPath(); ctx.arc(x, y, rp / S.view.s, 0, 2 * Math.PI); ctx.fillStyle = fill; ctx.fill();
+    ctx.lineWidth = 1.5 / S.view.s; ctx.strokeStyle = '#0B0B0B'; ctx.stroke();
   }
   const corners = b => [[b.x0, b.y0], [b.x1, b.y0], [b.x0, b.y1], [b.x1, b.y1]];
   const norm = (a, b, c, d) => [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)];
@@ -293,6 +318,48 @@
   // Toque: 1 dedo arrasta a foto (ou move/redimensiona a caixa tocada; na ferramenta Caixa, desenha),
   // toque rápido seleciona / usa a varinha, 2 dedos = pinça para zoom.
   let drag = null, spaceDown = false, pend = null, pinch = null, swallow = false;
+  const RD = { draft: null, hover: null };   // desenho da área útil
+  function roiVertexAt(x, y, touch) {
+    const im = cur(); if (!im || !im.roi) return -1;
+    const tol = (touch ? 22 : 10) / S.view.s;
+    let best = -1, bd = tol;
+    im.roi.forEach(([px, py], k) => { const dd = Math.hypot(px - x, py - y); if (dd <= bd) { bd = dd; best = k; } });
+    return best;
+  }
+  function roiClick(x, y, touch) {
+    const im = cur(); if (!im) return;
+    x = Math.max(0, Math.min(im.w, x)); y = Math.max(0, Math.min(im.h, y));
+    if (RD.draft) {
+      const [fx, fy] = RD.draft[0], tol = (touch ? 22 : 12) / S.view.s;
+      if (RD.draft.length >= 3 && Math.hypot(fx - x, fy - y) <= tol) return roiClose();
+      const last = RD.draft[RD.draft.length - 1];
+      if (Math.hypot(last[0] - x, last[1] - y) > 2 / S.view.s) RD.draft.push([x, y]);
+    } else RD.draft = [[x, y]];
+    draw(); updateRoiUi();
+  }
+  function roiClose() {
+    const im = cur(); if (!im || !RD.draft || RD.draft.length < 3) return toast('A área precisa de pelo menos 3 pontos');
+    im.roi = RD.draft.map(([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10]);
+    RD.draft = null; RD.hover = null;
+    const out = im.boxes.filter(b => !C.pointInPoly((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, im.roi)).length;
+    if (out) { pushUndo(); im.boxes = im.boxes.filter(b => C.pointInPoly((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, im.roi)); S.sel = -1; }
+    setTool('select'); changed(); updateRoiUi();
+    toast('Área definida — só conta o que está dentro' + (out ? ` · ${out} caixa(s) de fora apagada(s) (Ctrl+Z desfaz)` : ''));
+  }
+  function roiCancel() { RD.draft = null; RD.hover = null; draw(); updateRoiUi(); }
+  function updateRoiUi() {
+    const im = cur(), el = $('roiInfo'); if (!el) return;
+    el.textContent = RD.draft ? `Desenhando: ${RD.draft.length} ponto(s). Feche clicando no primeiro ponto, com duplo clique ou Enter. Esc cancela.`
+      : im && im.roi ? `Área definida (${im.roi.length} pontos). Só conta o que está dentro. Com a ferramenta Área, arraste os pontos para ajustar.`
+      : 'Sem área: a foto inteira é analisada.';
+    $('btnRoiAll').disabled = !(im && im.roi); $('btnRoiDel').disabled = !(im && im.roi);
+  }
+  cv.addEventListener('dblclick', e => {
+    if (S.tool !== 'roi' || !RD.draft) return;
+    // o duplo clique também gerou cliques: tira pontos repetidos no fim
+    while (RD.draft.length > 3) { const a = RD.draft[RD.draft.length - 1], b = RD.draft[RD.draft.length - 2]; if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 8 / S.view.s) RD.draft.pop(); else break; }
+    roiClose();
+  });
   const ptrs = new Map();
   cv.style.touchAction = 'none';
   cv.addEventListener('contextmenu', e => e.preventDefault());
@@ -307,6 +374,10 @@
     const im = cur();
     if (S.tool === 'box') { drag = { mode: 'draw', ox: x, oy: y, cx: x, cy: y }; return; }
     if (S.tool === 'wand') { if (touch) drag = { mode: 'pan', sx: cx, sy: cy, vx: S.view.x, vy: S.view.y }; return; }
+    if (S.tool === 'roi') {
+      const k = RD.draft ? -1 : roiVertexAt(x, y, touch);
+      drag = k >= 0 ? { mode: 'roiv', k } : { mode: 'pan', sx: cx, sy: cy, vx: S.view.x, vy: S.view.y }; return;
+    }
     const h = hitHandle(x, y, touch);
     if (h >= 0) { pushUndo(); drag = { mode: 'resize', h, b0: Object.assign({}, im.boxes[S.sel]) }; return; }
     const i = hitBox(x, y);
@@ -331,7 +402,13 @@
     if (isTouch(e)) {
       // alça de caixa selecionada responde na hora; o resto espera para saber se é toque ou arrasto
       if (S.tool === 'select' && hitHandle(x, y, true) >= 0) { startDrag(x, y, cx, cy, true); return; }
+      if (S.tool === 'roi' && !RD.draft && roiVertexAt(x, y, true) >= 0) { startDrag(x, y, cx, cy, true); return; }
       pend = { x, y, cx, cy }; return;
+    }
+    if (S.tool === 'roi') {
+      const k = RD.draft ? -1 : roiVertexAt(x, y, false);
+      if (k >= 0) drag = { mode: 'roiv', k }; else roiClick(x, y, false);
+      return;
     }
     if (S.tool === 'wand') { await wandAt(x, y); return; }
     if (S.tool === 'box') { drag = { mode: 'draw', ox: x, oy: y, cx: x, cy: y }; return; }
@@ -351,6 +428,7 @@
       S.view.s = s; S.view.x = m[0] - (pinch.m0[0] - pinch.vx) * k; S.view.y = m[1] - (pinch.m0[1] - pinch.vy) * k;
       draw(); return;
     }
+    if (S.tool === 'roi' && RD.draft && !drag) { RD.hover = toImg(cx, cy); if (!pend) { draw(); return; } }
     if (pend) {
       if (Math.hypot(cx - pend.cx, cy - pend.cy) < 9) return;
       const p0 = pend; pend = null; startDrag(p0.x, p0.y, p0.cx, p0.cy, true);
@@ -358,6 +436,7 @@
     if (!drag) return;
     const [x, y] = toImg(cx, cy), im = cur();
     if (drag.mode === 'pan') { S.view.x = drag.vx + cx - drag.sx; S.view.y = drag.vy + cy - drag.sy; }
+    else if (drag.mode === 'roiv') { im.roi[drag.k] = [Math.max(0, Math.min(im.w, x)), Math.max(0, Math.min(im.h, y))]; }
     else if (drag.mode === 'draw') { drag.cx = x; drag.cy = y; }
     else if (drag.mode === 'move') {
       const b = im.boxes[S.sel], dx = x - drag.ox, dy = y - drag.oy;
@@ -378,11 +457,13 @@
       const p0 = pend; pend = null;
       if (e.type === 'pointercancel' || !im) return;
       if (S.tool === 'wand') { await wandAt(p0.x, p0.y); return; }
+      if (S.tool === 'roi') { roiClick(p0.x, p0.y, true); return; }
       if (S.tool === 'select') { S.sel = hitBox(p0.x, p0.y); updateSel(); draw(); }
       return;
     }
     if (!drag) return;
     const d = drag; drag = null;
+    if (d.mode === 'roiv') { save(); draw(); return; }
     if (d.mode === 'draw') {
       const [x0, y0, x1, y1] = norm(d.ox, d.oy, d.cx, d.cy);
       if (x1 - x0 > 2 && y1 - y0 > 2) { pushUndo(); im.boxes.push(clampBox({ x0, y0, x1, y1, cls: S.curCls, status: 'manual' }, im)); S.sel = im.boxes.length - 1; updateSel(); }
@@ -430,6 +511,11 @@
   }
   function segmentSmall(sm, fillAll) {
     const opts = { flatten: $('flatten').checked, polarity: $('polarity').value === 'auto' ? 'auto' : $('polarity').value, fillAll };
+    // com área útil: o fundo é a cor da bandeja medida na borda de dentro (vale mesmo com a bandeja quase cheia)
+    if (opts.polarity === 'auto' && sm.trayColor) {
+      const [r, g, b] = sm.trayColor, Y = (r * 299 + g * 587 + b * 114) / 1000;
+      opts.polarity = Y < 110 ? 'dark' : 'light';
+    }
     if (!$('thrAuto').checked) opts.threshold = +$('thr').value;
     const r = C.segmentSeeds(sm.data, sm.w, sm.h, opts);
     if ($('thrAuto').checked) $('thrV').textContent = 'auto (' + Math.round(r.thr) + ')';
@@ -532,7 +618,7 @@
     const full = cx.getImageData(0, 0, bm.width, bm.height).data; bm.close && bm.close();
     const w = c.width, h = c.height; c.width = c.height = 1;   // libera memória
     const conf = +$('modelConf').value / 100;
-    const boxes = boxesFromDets(await runModel(full, w, h, conf), im, conf);
+    const boxes = boxesFromDets(await runModel(full, w, h, conf), im, conf).filter(b => inRoi(im, b));
     im.boxes = im.boxes.filter(b => b.status === 'manual').concat(boxes);
     im.estimate = 0;
     return { n: boxes.length, rej: 0 };
@@ -679,17 +765,32 @@
     try { if (all) await detectAll(); else await detectCurrent(); } finally { useModelNow = false; }
   }
 
+  // área útil na escala da análise: fora vira cor da bandeja e a máscara é cortada nela
+  function roiSmall(im, sm) {
+    if (!im.roi || im.roi.length < 3) return { sm, inside: null };
+    const inside = C.polygonMask(im.roi.map(([x, y]) => [x * sm.f, y * sm.f]), sm.w, sm.h);
+    const data = C.fillOutside(sm.data, sm.w, sm.h, inside);
+    return { sm: Object.assign({}, sm, { data, trayColor: data.trayColor }), inside };
+  }
+  function segmentInRoi(im, sm0) {
+    const { sm, inside } = roiSmall(im, sm0);
+    const mask = segmentSmall(sm);
+    sm0.seedLen = sm.seedLen; sm0.colored = sm.colored;
+    if (inside) for (let i = 0; i < mask.length; i++) mask[i] &= inside[i];
+    return mask;
+  }
+  const inRoi = (im, b) => !im.roi || im.roi.length < 3 || C.pointInPoly((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, im.roi);
   async function detect(im) {
     if (usingModel()) return detectWithModel(im);
     let sm = await getSmall(im);
-    let mask = segmentSmall(sm);
+    let mask = segmentInRoi(im, sm);
     // sementes pequenas na foto: refaz em resolução maior (até a original) para enxergar as frestas entre elas
     const big = Math.max(im.w, im.h);
     if (sm.seedLen > 6 && sm.seedLen < SEED_PX && sm.f < 1) {
       const want = Math.min(big, Math.round(sm.side * SEED_PX / sm.seedLen), Math.floor(Math.sqrt(MAXPIX * big / Math.min(im.w, im.h))));
       if (want > sm.side * 1.15) {
         busy(true, 'Sementes pequenas: analisando em resolução maior…'); await tick();
-        sm = await getSmall(im, want); mask = segmentSmall(sm);
+        sm = await getSmall(im, want); mask = segmentInRoi(im, sm);
       }
     }
     const f2 = sm.f * sm.f;
@@ -705,7 +806,8 @@
     for (const r of res) {
       if (r.status === 'rejeitado') { rej++; continue; }
       const cls = r.label != null && S.classes.indexOf(r.label) >= 0 ? S.classes.indexOf(r.label) : S.curCls;
-      out.push({ x0: r.x0 * inv, y0: r.y0 * inv, x1: r.x1 * inv, y1: r.y1 * inv, cls, status: r.status });
+      const b = { x0: r.x0 * inv, y0: r.y0 * inv, x1: r.x1 * inv, y1: r.y1 * inv, cls, status: r.status };
+      if (inRoi(im, b)) out.push(b);
     }
     im.estimate = res.estimate;
     if (im === cur()) buildMaskOverlay(mask, sm);
@@ -1029,10 +1131,20 @@
   $('useRefs').onchange = () => { if ($('useRefs').checked && !S.refs.length) toast('Sem referências ainda — aba Referências'); };
   document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
   function setTool(t) {
+    if (t !== 'roi' && RD.draft) { RD.draft = null; RD.hover = null; }
     S.tool = t;
     document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
     cv.style.cursor = t === 'select' ? 'default' : 'crosshair';
+    updateRoiUi(); draw();
+    if (t === 'roi' && !(cur() && cur().roi)) toast('Clique nos cantos da bandeja; feche no primeiro ponto, com duplo clique ou Enter');
   }
+  $('btnRoiDel').onclick = () => { const im = cur(); if (!im) return; im.roi = null; RD.draft = null; save(); draw(); updateRoiUi(); toast('Área removida: a foto inteira volta a ser analisada'); };
+  $('btnRoiAll').onclick = () => {
+    const im = cur(); if (!im || !im.roi) return;
+    let n = 0;
+    S.images.forEach(o => { if (o === im) return; o.roi = im.roi.map(([x, y]) => [x * o.w / im.w, y * o.h / im.h]); n++; });
+    save(); toast(n ? `Mesma área aplicada em ${n} outra(s) foto(s)` : 'Não há outras fotos carregadas');
+  };
   // ---------- celular: painéis que sobem de baixo, menu ⋮ e barra da caixa selecionada ----------
   const mobile = () => matchMedia('(max-width:900px)').matches;
   function openSheet(id) {
@@ -1065,12 +1177,18 @@
     if (e.code === 'Space') { spaceDown = true; cv.style.cursor = 'grab'; e.preventDefault(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
     const k = e.key.toLowerCase();
+    if (S.tool === 'roi' && RD.draft) {
+      if (k === 'enter') { e.preventDefault(); return roiClose(); }
+      if (k === 'escape') { e.preventDefault(); return roiCancel(); }
+      if (k === 'backspace' || k === 'delete') { e.preventDefault(); RD.draft.pop(); if (!RD.draft.length) RD.draft = null; draw(); updateRoiUi(); return; }
+    }
     if (k === 'delete' || k === 'backspace') { e.preventDefault(); delSel(); }
     else if (k === 'a') openImage(S.cur - 1);
     else if (k === 'd') openImage(S.cur + 1);
     else if (k === 'v') setTool('select');
     else if (k === 'b') setTool('box');
     else if (k === 'w') setTool('wand');
+    else if (k === 'p') setTool('roi');
     else if (k === 'f') fit();
     else if (k === 'escape') { S.sel = -1; updateSel(); draw(); }
     else if (/^[1-9]$/.test(k) && +k <= S.classes.length) { S.curCls = +k - 1; renderClasses(); }

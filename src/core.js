@@ -266,7 +266,7 @@
   // brilho do fundo branco, mas ainda "coloridas" — o brilho sozinho corta a semente.
   // Sombras e reflexos são cinzentos (sem croma), então continuam fora. Devolve null quando a cor
   // não ajuda (fundo muito colorido/desigual, ou objetos sem cor, como sementes pretas).
-  C.chromaParams = { low: 12, reach: 0.06, cap: 40 };
+  C.chromaParams = { low: 12, lowMin: 20, reach: 0.06, cap: 40 };
   C.chromaMask = function (rgba, w, h) {
     const n = w * h, A = new Float32Array(n), B = new Float32Array(n);
     for (let i = 0, j = 0; i < n; i++, j += 4) {
@@ -297,7 +297,7 @@
     // (ombros esbranquiçados, ponta da semente) — sem pular para o fundo, que fica abaixo do limiar baixo
     // limite de alcance: no máximo uma faixa estreita além da parte bem colorida (sombras e reflexos
     // coloridos ficam fora mesmo com um pouco de cor)
-    const tl = Math.max(noise + (C.chromaParams.low), 12), reach = Math.max(3, Math.round(Math.min(w, h) * C.chromaParams.reach));
+    const tl = Math.max(noise + C.chromaParams.low, C.chromaParams.lowMin), reach = Math.max(3, Math.round(Math.min(w, h) * C.chromaParams.reach));
     let front = []; for (let i = 0; i < n; i++) if (m[i]) front.push(i);
     for (let step = 0; step < reach && front.length; step++) {
       const nx = [];
@@ -1177,6 +1177,68 @@
     if (m.anotador_conf != null && !isNaN(+m.anotador_conf)) cfg.conf = +m.anotador_conf;
     if (m.anotador_max_det != null && !isNaN(+m.anotador_max_det)) cfg.max_det = +m.anotador_max_det;
     return cfg;
+  };
+
+  // ---------- Área útil (polígono desenhado na bandeja) ----------
+  C.pointInPoly = function (x, y, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i], [xj, yj] = poly[j];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
+  // máscara 1 = dentro do polígono (coordenadas já na escala da imagem w×h); varredura por linha
+  C.polygonMask = function (poly, w, h) {
+    const m = new Uint8Array(w * h);
+    if (!poly || poly.length < 3) { m.fill(1); return m; }
+    for (let y = 0; y < h; y++) {
+      const yc = y + 0.5, xs = [];
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const [xi, yi] = poly[i], [xj, yj] = poly[j];
+        if ((yi > yc) !== (yj > yc)) xs.push(xi + (yc - yi) * (xj - xi) / (yj - yi));
+      }
+      xs.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        const a = Math.max(0, Math.ceil(xs[k] - 0.5)), b = Math.min(w - 1, Math.floor(xs[k + 1] - 0.5));
+        for (let x = a; x <= b; x++) m[y * w + x] = 1;
+      }
+    }
+    return m;
+  };
+  // Pinta o que está FORA da área com a cor da bandeja (mediana de uma faixa logo por dentro da borda),
+  // para que madeira, borda azul, caderno etc. não virem "sementes" nem atrapalhem a medida do fundo.
+  C.fillOutside = function (rgba, w, h, inside) {
+    const n = w * h, r = Math.max(2, Math.round(Math.min(w, h) * 0.015));
+    const W = w + 1, I = new Int32Array(W * (h + 1));   // soma acumulada de "fora"
+    for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += inside[y * w + x] ? 0 : 1; I[(y + 1) * W + x + 1] = I[y * W + x + 1] + row; } }
+    // faixa logo por dentro da borda da área, dividida em 16 setores ao redor do centro;
+    // em cada setor vale a cor mais comum, e a bandeja é a cor que vence em mais setores
+    // (sementes encostadas na parede dominam só alguns setores)
+    let cx = 0, cy = 0, cn = 0;
+    for (let y = 0; y < h; y += 4) for (let x = 0; x < w; x += 4) if (inside[y * w + x]) { cx += x; cy += y; cn++; }
+    cx /= cn || 1; cy /= cn || 1;
+    const NS = 16, segBins = Array.from({ length: NS }, () => new Map()), sums = new Map();
+    const binOf = (r, g, b) => ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+    for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+      const i = y * w + x; if (!inside[i]) continue;
+      const x0 = Math.max(0, x - r), y0 = Math.max(0, y - r), x1 = Math.min(w, x + r + 1), y1 = Math.min(h, y + r + 1);
+      const out = I[y1 * W + x1] - I[y0 * W + x1] - I[y1 * W + x0] + I[y0 * W + x0];
+      if (!out) continue;
+      const rr = rgba[i * 4], gg = rgba[i * 4 + 1], bb = rgba[i * 4 + 2], k = binOf(rr, gg, bb);
+      const sg = Math.min(NS - 1, Math.floor((Math.atan2(y - cy, x - cx) + Math.PI) / (2 * Math.PI) * NS));
+      segBins[sg].set(k, (segBins[sg].get(k) || 0) + 1);
+      const t = sums.get(k) || [0, 0, 0, 0]; t[0] += rr; t[1] += gg; t[2] += bb; t[3]++; sums.set(k, t);
+    }
+    const votes = new Map();
+    for (const m of segBins) { let bk = -1, bc = 0; for (const [k, c] of m) if (c > bc) { bc = c; bk = k; } if (bk >= 0) votes.set(bk, (votes.get(bk) || 0) + 1); }
+    let win = -1, wv = -1;
+    for (const [k, v] of votes) { const tot = sums.get(k)[3]; if (v > wv || (v === wv && tot > sums.get(win)[3])) { wv = v; win = k; } }
+    const t = win >= 0 ? sums.get(win) : [255, 255, 255, 1];
+    const c = [Math.round(t[0] / t[3]), Math.round(t[1] / t[3]), Math.round(t[2] / t[3])], o = new Uint8ClampedArray(rgba);
+    for (let i = 0; i < n; i++) if (!inside[i]) { o[i * 4] = c[0]; o[i * 4 + 1] = c[1]; o[i * 4 + 2] = c[2]; o[i * 4 + 3] = 255; }
+    o.trayColor = c;   // cor da bandeja: diz se o fundo é claro ou escuro mesmo com a bandeja quase cheia
+    return o;
   };
 
   // ---------- Sobreposição de caixas ----------
