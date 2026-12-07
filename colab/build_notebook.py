@@ -1,5 +1,6 @@
 # Gera colab/treinar_yolo_sementes.ipynb (notebook para leigos: formulário + "Executar tudo").
-import nbformat as nbf
+import nbformat as nbf, os
+AQUI = os.path.dirname(os.path.abspath(__file__))
 nb = nbf.v4.new_notebook()
 nb.metadata = {"colab": {"provenance": [], "toc_visible": True, "gpuType": "T4"}, "accelerator": "GPU",
                "kernelspec": {"name": "python3", "display_name": "Python 3"}, "language_info": {"name": "python"}}
@@ -60,9 +61,19 @@ Pular direto para **L** ou **X** com poucas fotos costuma **piorar**, não melho
 - **Normal (100 rodadas)** ⭐: o recomendado.
 - **Caprichado (200 rodadas):** às vezes ganha um pouco; demora o dobro. O treino **para sozinho** se parar de melhorar.
 
-### Resolução
-- **Automática** ⭐: o caderno mede o tamanho das sementes nas suas fotos e escolhe. **Deixe assim.**
-- Sementes **pequenas na foto** (bandeja cheia, foto de longe) precisam de resolução **maior** (1280–1600); isso deixa o treino mais lento.
+### Resolução e recortes
+O YOLO **reduz a foto** antes de olhar para ela. Se a semente ficar **pequena demais** depois da redução (menos de ~25 px),
+ele deixa de enxergar detalhes — principalmente onde as sementes se encostam. O caderno **mede as suas sementes** e mostra,
+na etapa 4️⃣, de quantos pixels cada semente fica em cada opção.
+
+- **Automática** ⭐: o caderno escolhe sozinho entre:
+  - **Foto inteira** numa resolução em que a semente fique com ~40 px (até 1600 px), ou
+  - **Recortes na resolução original**: a foto é cortada em pedaços de 960 px **sem reduzir nada**, com sobreposição entre eles.
+    É o que dá mais qualidade para **sementes pequenas** ou **bandejas muito cheias**; o treino e a contagem ficam mais lentos.
+- Você pode forçar uma opção no formulário (por exemplo, **Recortes** para máxima qualidade em sementes pequenas).
+- **1920**: qualidade máxima com foto inteira; precisa de mais memória de GPU (pode faltar na T4 com tamanho M ou maior).
+
+O Seed Counter lê do arquivo do modelo qual opção foi usada e **conta do mesmo jeito** — não precisa configurar nada lá.
 """)
 
 code(r'''
@@ -74,7 +85,9 @@ TAMANHO = "S — Pequeno: bom equilíbrio (recomendado)" #@param ["N — Nano: o
 #@markdown **Capricho do treino**
 CAPRICHO = "Normal — 100 rodadas (recomendado)" #@param ["Teste rápido — 20 rodadas (só para ver se funciona)", "Normal — 100 rodadas (recomendado)", "Caprichado — 200 rodadas (mais lento)"]
 #@markdown **Resolução das fotos no treino**
-RESOLUCAO = "Automática (recomendado)" #@param ["Automática (recomendado)", "640", "960", "1280", "1600"]
+RESOLUCAO = "Automática (recomendado)" #@param ["Automática (recomendado)", "640", "960", "1280", "1600", "1920"]
+#@markdown **Recortes na resolução original** (máxima qualidade para sementes pequenas — veja o guia acima)
+RECORTES = "Automático (recomendado)" #@param ["Automático (recomendado)", "Sim — recortes de 960 px na resolução original", "Não — foto inteira"]
 #@markdown ---
 #@markdown **De onde vem o ZIP exportado pelo Seed Counter?**
 ORIGEM_DO_ZIP = "Enviar do meu computador" #@param ["Enviar do meu computador", "Está no meu Google Drive"]
@@ -89,7 +102,7 @@ EXPORTAR_CELULAR = False #@param {type:"boolean"}
 RETOMAR_TREINO_INTERROMPIDO = False #@param {type:"boolean"}
 
 print("✅ Escolhas registradas:")
-for k in ["VERSAO", "TAMANHO", "CAPRICHO", "RESOLUCAO", "ORIGEM_DO_ZIP", "NOME_DO_PROJETO", "EXPORTAR_CELULAR"]:
+for k in ["VERSAO", "TAMANHO", "CAPRICHO", "RESOLUCAO", "RECORTES", "ORIGEM_DO_ZIP", "NOME_DO_PROJETO", "EXPORTAR_CELULAR"]:
     print(f"   • {k.replace('_', ' ').title()}: {globals()[k]}")
 ''')
 
@@ -134,7 +147,7 @@ projeto = re.sub(r"[^\w\-]+", "_", NOME_DO_PROJETO.strip() or "sementes")
 PASTA = os.path.join(DRIVE, "Treinos_YOLO", projeto)
 os.makedirs(PASTA, exist_ok=True)
 ok(f"Os resultados vão ficar no seu Drive em:  Meu Drive/Treinos_YOLO/{projeto}")
-''')
+''' + "\n\n" + open(os.path.join(AQUI, "recortes.py"), encoding="utf-8").read())
 
 code(r'''
 #@title 3️⃣ Receber e conferir o ZIP do Seed Counter { display-mode: "form" }
@@ -172,14 +185,19 @@ imagens = sorted(p for p in glob.glob(os.path.join(raiz, "images", "*")) if p.lo
 classes = [l.strip() for l in open(os.path.join(raiz, "classes.txt"), encoding="utf-8") if l.strip()] \
           if os.path.exists(os.path.join(raiz, "classes.txt")) else ["semente"]
 
-pares, sem_rotulo, caixas_total, caixas_por_img, tamanhos = [], [], 0, {}, []
+import cv2
+pares, sem_rotulo, caixas_total, caixas_por_img = [], [], 0, {}
+SEMENTES_PX, LADOS = [], []          # tamanho de cada semente (lado maior, em pixels da foto) e lado maior das fotos
 for im in imagens:
     base = os.path.splitext(os.path.basename(im))[0]
     lb = os.path.join(raiz, "labels", base + ".txt")
     if not os.path.exists(lb): sem_rotulo.append(os.path.basename(im)); continue
     linhas = [l.split() for l in open(lb) if l.strip()]
+    foto = cv2.imread(im)
+    if foto is None: aviso(f"Não consegui abrir {os.path.basename(im)} — ignorada."); continue
+    Hf, Wf = foto.shape[:2]; LADOS.append(max(Wf, Hf))
     for l in linhas:
-        if len(l) == 5: tamanhos.append(min(float(l[3]), float(l[4])))
+        if len(l) == 5: SEMENTES_PX.append(max(float(l[3]) * Wf, float(l[4]) * Hf))
     caixas_por_img[im] = len(linhas); caixas_total += len(linhas); pares.append((im, lb))
 
 print(f"📦 Fotos no ZIP: {len(imagens)}  |  com anotação: {len(pares)}  |  sementes anotadas: {caixas_total}")
@@ -197,9 +215,47 @@ ok("ZIP conferido")
 ''')
 
 code(r'''
-#@title 4️⃣ Separar fotos para treinar, ajustar e testar { display-mode: "form" }
-#@markdown O caderno separa **80%** das fotos para o modelo estudar, **10%** para ajustar durante o treino
-#@markdown e **10%** que ele **nunca vê** — é com elas que o relatório mede o acerto de verdade.
+#@title 4️⃣ Medir as sementes e preparar o treino (foto inteira ou recortes) { display-mode: "form" }
+#@markdown O caderno mede **de quantos pixels** as suas sementes ficam em cada opção e escolhe a melhor (ou usa a sua escolha).
+#@markdown Depois separa **80%** das fotos para o modelo estudar, **10%** para ajustar e **10%** que ele **nunca vê**
+#@markdown (é com elas que o relatório mede o acerto de verdade). A separação é **por foto**: recortes de uma foto nunca
+#@markdown aparecem no treino e no teste ao mesmo tempo.
+import numpy as np
+from IPython.display import display, HTML
+ALVO_PX = 40                        # semente com ~40 px: o YOLO enxerga bem os detalhes e as frestas
+SEMENTE_PX = float(np.median(SEMENTES_PX)) if SEMENTES_PX else 60.0
+SEMENTE_P90 = float(np.percentile(SEMENTES_PX, 90)) if SEMENTES_PX else 90.0
+LADO = float(np.median(LADOS)) if LADOS else 1600.0
+px_em = lambda img: SEMENTE_PX * img / LADO
+img_ideal = int(min(1600, max(640, round(ALVO_PX * LADO / SEMENTE_PX / 32) * 32)))
+
+# decisão
+if RECORTES.startswith("Sim"): USAR_RECORTES = True
+elif RECORTES.startswith("Não"): USAR_RECORTES = False
+else: USAR_RECORTES = (not RESOLUCAO[0].isdigit()) and px_em(1600) < 25 and SEMENTE_PX >= 12
+if USAR_RECORTES:
+    TILE = 960
+    OV = int(min(TILE // 2, max(round(0.2 * TILE), int(np.ceil(1.5 * SEMENTE_P90)))))   # sobreposição > semente: ninguém fica só cortado
+    IMG = TILE
+else:
+    TILE, OV = 0, 0
+    IMG = int(RESOLUCAO) if RESOLUCAO[0].isdigit() else img_ideal
+if MODO_TESTE:
+    if USAR_RECORTES: TILE = IMG = int(os.environ.get("NB_TILE", 320)); OV = int(min(TILE // 2, max(round(0.2 * TILE), int(np.ceil(1.5 * SEMENTE_P90)))))
+    else: IMG = int(os.environ.get("NB_IMG", 320))
+
+def nota_px(v): return "🟢" if v >= 32 else "🟡" if v >= 20 else "🔴"
+linhas_d = "".join(f"<tr><td style='padding:3px 10px'>Foto inteira em {r} px</td><td style='padding:3px 10px;text-align:right'>{px_em(r):.0f} px</td><td>{nota_px(px_em(r))}</td></tr>"
+                   for r in (640, 960, 1280, 1600, 1920))
+linhas_d += f"<tr><td style='padding:3px 10px'>Recortes na resolução original</td><td style='padding:3px 10px;text-align:right'>{SEMENTE_PX:.0f} px</td><td>{nota_px(SEMENTE_PX)}</td></tr>"
+escolha = (f"<b>recortes de {TILE} px na resolução original</b> (sobreposição de {OV} px)" if USAR_RECORTES
+           else f"<b>foto inteira em {IMG} px</b> — a semente fica com ~{px_em(IMG):.0f} px")
+display(HTML(f"<h3>📏 Tamanho das suas sementes</h3><p>Nas fotos originais (lado maior ~{LADO:.0f} px), a semente mediana tem <b>{SEMENTE_PX:.0f} px</b>. "
+             f"Depois da redução que o YOLO faz, ela fica assim:</p><table style='font-size:14px'>{linhas_d}</table>"
+             f"<p>🟢 enxerga bem &nbsp; 🟡 no limite &nbsp; 🔴 pequena demais (perde sementes encostadas)</p><p>✔️ Escolha: {escolha}</p>"))
+if not USAR_RECORTES and px_em(IMG) < 20:
+    aviso(f"Nesta resolução a semente fica com só {px_em(IMG):.0f} px. Para mais qualidade, escolha 'Recortes' no formulário (etapa 1) e execute de novo.")
+
 random.seed(42)
 lista = pares[:]; random.shuffle(lista)
 n = len(lista)
@@ -207,16 +263,52 @@ n_teste = max(1, round(n * 0.10)); n_val = max(1, round(n * 0.10))
 if n - n_teste - n_val < 1: n_teste, n_val = 1, 1
 grupos = {"teste": lista[:n_teste], "val": lista[n_teste:n_teste + n_val], "treino": lista[n_teste + n_val:]}
 DADOS = os.path.join(TRAB, "dados")
+
+def caixas_px(lb, Wf, Hf):
+    out = []
+    for l in open(lb):
+        v = l.split()
+        if len(v) != 5: continue
+        c, cx, cy, w, h = int(v[0]), float(v[1]) * Wf, float(v[2]) * Hf, float(v[3]) * Wf, float(v[4]) * Hf
+        out.append((c, cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2))
+    return out
+
+MAX_SEMENTES = max(caixas_por_img.values())
+n_rec = {}
 for g, itens in grupos.items():
     os.makedirs(os.path.join(DADOS, "images", g)); os.makedirs(os.path.join(DADOS, "labels", g))
+    n_rec[g] = 0
     for im, lb in itens:
-        shutil.copy(im, os.path.join(DADOS, "images", g)); shutil.copy(lb, os.path.join(DADOS, "labels", g))
+        if not USAR_RECORTES:
+            shutil.copy(im, os.path.join(DADOS, "images", g)); shutil.copy(lb, os.path.join(DADOS, "labels", g)); n_rec[g] += 1; continue
+        foto = cv2.imread(im); Hf, Wf = foto.shape[:2]; cx = caixas_px(lb, Wf, Hf)
+        base = os.path.splitext(os.path.basename(im))[0]; vazios = []
+        for (x, y, w, h) in tile_plan((0, 0, Wf, Hf), TILE, OV):
+            lin = []
+            for c, x0, y0, x1, y1 in cx:
+                a0, b0, a1, b1 = max(x0, x), max(y0, y), min(x1, x + w), min(y1, y + h)
+                if a1 <= a0 or b1 <= b0: continue
+                if (a1 - a0) * (b1 - b0) < 0.5 * (x1 - x0) * (y1 - y0): continue   # mais da metade fora: fica para o vizinho
+                lin.append(f"{c} {((a0 + a1) / 2 - x) / w:.6f} {((b0 + b1) / 2 - y) / h:.6f} {(a1 - a0) / w:.6f} {(b1 - b0) / h:.6f}")
+            nome = f"{base}__{x}_{y}"
+            if not lin: vazios.append((nome, x, y, w, h)); continue
+            cv2.imwrite(os.path.join(DADOS, "images", g, nome + ".jpg"), foto[y:y + h, x:x + w], [cv2.IMWRITE_JPEG_QUALITY, 95])
+            open(os.path.join(DADOS, "labels", g, nome + ".txt"), "w").write("\n".join(lin) + "\n")
+            n_rec[g] += 1
+        # alguns recortes sem semente ensinam o que é fundo (no máximo 1 a cada 6)
+        random.shuffle(vazios)
+        for nome, x, y, w, h in vazios[:max(1, n_rec[g] // 6)]:
+            cv2.imwrite(os.path.join(DADOS, "images", g, nome + ".jpg"), foto[y:y + h, x:x + w], [cv2.IMWRITE_JPEG_QUALITY, 95])
+            open(os.path.join(DADOS, "labels", g, nome + ".txt"), "w").write("")
+            n_rec[g] += 1
+if USAR_RECORTES:
+    MAX_SEMENTES = max(1, max(sum(1 for _ in open(p)) for p in glob.glob(os.path.join(DADOS, "labels", "*", "*.txt"))))
 YAML = os.path.join(DADOS, "data.yaml")
 with open(YAML, "w", encoding="utf-8") as f:
     f.write(f"path: {DADOS}\ntrain: images/treino\nval: images/val\ntest: images/teste\nnames:\n")
     for i, c in enumerate(classes): f.write(f"  {i}: {json.dumps(c, ensure_ascii=False)}\n")
-print(f"📚 Treino: {len(grupos['treino'])} fotos   🔧 Ajuste: {len(grupos['val'])}   🧪 Teste: {len(grupos['teste'])}")
-MAX_SEMENTES = max(caixas_por_img.values())
+unid = "recortes" if USAR_RECORTES else "fotos"
+print(f"📚 Treino: {len(grupos['treino'])} fotos ({n_rec['treino']} {unid})   🔧 Ajuste: {len(grupos['val'])} ({n_rec['val']} {unid})   🧪 Teste: {len(grupos['teste'])} ({n_rec['teste']} {unid})")
 ''')
 
 code(r'''
@@ -228,18 +320,13 @@ pref = {"YOLO26": "yolo26", "YOLO11": "yolo11", "YOLOv8": "yolov8"}[VERSAO.split
 PESOS_BASE = f"{pref}{letra}.pt"
 EPOCAS = {"Teste": 20, "Normal": 100, "Caprichado": 200}[CAPRICHO.split()[0]]
 
-# resolução automática: a semente mediana deve ficar com ~28 px no treino
-if RESOLUCAO.startswith("Auto"):
-    lado_rel = float(np.median(tamanhos)) if tamanhos else 0.05
-    IMG = int(min(1600, max(640, round(28 / max(lado_rel, 1e-3) / 32) * 32)))
-else:
-    IMG = int(RESOLUCAO)
+# resolução (IMG) e recortes já decididos na etapa 4
 if MODO_TESTE:  # teste fora do Colab: treino mínimo
-    EPOCAS, IMG = int(os.environ.get("NB_EPOCAS", 2)), int(os.environ.get("NB_IMG", 320))
+    EPOCAS = int(os.environ.get("NB_EPOCAS", 2))
 
 LOTE = -1 if TEM_GPU else 2                                 # -1 = o YOLO escolhe o máximo que cabe na GPU
 DET_MAX = int(max(300, MAX_SEMENTES * 1.5))                 # fotos com centenas de sementes (padrão do YOLO é 300)
-print(f"🧠 Modelo base: {PESOS_BASE}   🔁 Rodadas: até {EPOCAS}   🖼️ Resolução: {IMG}px   🔢 Máx. sementes por foto: {DET_MAX}")
+print(f"🧠 Modelo base: {PESOS_BASE}   🔁 Rodadas: até {EPOCAS}   🖼️ " + (f"Recortes de {TILE}px (resolução original)" if USAR_RECORTES else f"Resolução: {IMG}px") + f"   🔢 Máx. sementes por {'recorte' if USAR_RECORTES else 'foto'}: {DET_MAX}")
 
 ultimo = os.path.join(PASTA, "treino", "weights", "last.pt")
 if RETOMAR_TREINO_INTERROMPIDO and os.path.exists(ultimo):
@@ -259,54 +346,93 @@ ok("Treino concluído")
 
 code(r'''
 #@title 6️⃣ Resultado explicado (testado em fotos que o modelo nunca viu) { display-mode: "form" }
+#@markdown A contagem aqui é feita **exatamente como no Seed Counter** (foto inteira ou recortes), nas fotos de teste inteiras.
 import csv, html
-from IPython.display import display, HTML
 final = YOLO(MELHOR)
 
-def contar(modelo, caminho, conf):
+def detectar(modelo, caminho, conf):
+    # caixas na foto inteira: [(x0, y0, x1, y1, score, classe)]
+    if USAR_RECORTES:
+        return [(d["x0"], d["y0"], d["x1"], d["y1"], d["score"], d["cls"]) for d in detectar_em_recortes(modelo, caminho, TILE, OV, conf, DET_MAX)]
     r = modelo.predict(caminho, imgsz=IMG, conf=conf, max_det=DET_MAX, verbose=False)[0]
-    return len(r.boxes)
+    return [tuple(map(float, b)) + (float(s), int(c)) for b, s, c in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy(), r.boxes.cls.cpu().numpy())]
 
-def real(lb): return sum(1 for l in open(lb) if l.strip())
+def reais(im, lb):
+    Hf, Wf = cv2.imread(im).shape[:2]
+    return [(x0, y0, x1, y1, c) for c, x0, y0, x1, y1 in caixas_px(lb, Wf, Hf)]
 
-# escolhe o "nível de certeza" que mais acerta a CONTAGEM nas fotos de ajuste
-melhor_conf, melhor_erro = 0.25, 1e9
-for c in [0.01, 0.03, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.50, 0.60]:
-    erro = sum(abs(contar(final, im, c) - real(lb)) for im, lb in grupos["val"])
-    if erro < melhor_erro: melhor_conf, melhor_erro = c, erro
+def acertos(pred, gt, limiar=0.5):
+    # quantas caixas do modelo batem com uma semente anotada (cada semente vale uma vez)
+    usadas, tp = set(), 0
+    for p in sorted(pred, key=lambda t: -t[4]):
+        melhor, mj = limiar, -1
+        for j, g in enumerate(gt):
+            if j in usadas or g[4] != p[5]: continue
+            ix = min(p[2], g[2]) - max(p[0], g[0]); iy = min(p[3], g[3]) - max(p[1], g[1])
+            if ix <= 0 or iy <= 0: continue
+            I = ix * iy; u = I / ((p[2] - p[0]) * (p[3] - p[1]) + (g[2] - g[0]) * (g[3] - g[1]) - I)
+            if u >= melhor: melhor, mj = u, j
+        if mj >= 0: usadas.add(mj); tp += 1
+    return tp
+
+# escolhe o "nível de certeza" que mais ACERTA CAIXA A CAIXA nas fotos de ajuste (F1).
+# Só olhar a contagem total engana: perder 10 e contar 10 em dobro "zera" o erro.
+cand = [0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.60]
+gts_val = [reais(im, lb) for im, lb in grupos["val"]]
+preds_val = [detectar(final, im, min(cand)) for im, _ in grupos["val"]]   # uma passada; os níveis maiores só filtram
+melhor_conf, melhor_f1, melhor_erro = 0.25, -1, 1e9
+for c in cand:
+    tp = fp = fn = erro = 0
+    for pr, gt in zip(preds_val, gts_val):
+        p_c = [t for t in pr if t[4] >= c]; a = acertos(p_c, gt)
+        tp += a; fp += len(p_c) - a; fn += len(gt) - a; erro += abs(len(p_c) - len(gt))
+    f1 = 2 * tp / max(1, 2 * tp + fp + fn)
+    if f1 > melhor_f1 + 1e-9 or (abs(f1 - melhor_f1) <= 1e-9 and erro < melhor_erro):
+        melhor_conf, melhor_f1, melhor_erro = c, f1, erro
 
 met = final.val(data=YAML, split="test", imgsz=IMG, max_det=DET_MAX, verbose=False, plots=False)
-P, R, M50 = float(met.box.mp), float(met.box.mr), float(met.box.map50)
+M50 = float(met.box.map50)
 
-linhas, erros_pct = [], []
+linhas, erros_pct, TP, FP, FN = [], [], 0, 0, 0
 pasta_ex = os.path.join(PASTA, "exemplos"); os.makedirs(pasta_ex, exist_ok=True)
+def desenhar(caminho, caixas, destino):
+    f = cv2.imread(caminho); esp = max(2, round(max(f.shape[:2]) / 900))
+    for x0, y0, x1, y1, *_ in caixas:
+        cv2.rectangle(f, (int(x0), int(y0)), (int(x1), int(y1)), (60, 200, 60), esp)
+        cv2.circle(f, (int((x0 + x1) / 2), int((y0 + y1) / 2)), esp * 2, (46, 29, 225), -1)
+    cv2.imwrite(destino, f)
 for im, lb in grupos["teste"]:
-    r = final.predict(im, imgsz=IMG, conf=melhor_conf, max_det=DET_MAX, verbose=False)[0]
-    n_m, n_r = len(r.boxes), real(lb)
+    pr, gt = detectar(final, im, melhor_conf), reais(im, lb)
+    a = acertos(pr, gt); TP += a; FP += len(pr) - a; FN += len(gt) - a
+    n_m, n_r = len(pr), len(gt)
     e = (n_m - n_r) / n_r * 100 if n_r else (0.0 if n_m == 0 else 100.0)
     erros_pct.append(abs(e)); linhas.append((os.path.basename(im), n_r, n_m, e))
-    r.save(filename=os.path.join(pasta_ex, os.path.basename(im)))
+    desenhar(im, pr, os.path.join(pasta_ex, os.path.basename(im)))
+P = TP / max(1, TP + FP); R = TP / max(1, TP + FN)
 erro_medio = float(np.mean(erros_pct)) if erros_pct else 0.0
 
 def nota(x, bom, ok_):
     return "🟢 ótimo" if x >= bom else "🟡 razoável" if x >= ok_ else "🔴 fraco"
+modo_txt = f"Recortes de {TILE}px na resolução original (sobreposição {OV}px)" if USAR_RECORTES else f"Foto inteira em {IMG}px"
 txt = f"""
 <h2>🌱 Resultado do treino — {html.escape(projeto)}</h2>
-<p><b>Modelo:</b> {PESOS_BASE} &nbsp;·&nbsp; <b>Resolução:</b> {IMG}px &nbsp;·&nbsp; <b>Fotos de teste:</b> {len(grupos['teste'])} (o modelo nunca as viu)</p>
+<p><b>Modelo:</b> {PESOS_BASE} &nbsp;·&nbsp; <b>Modo:</b> {modo_txt} &nbsp;·&nbsp; <b>Fotos de teste:</b> {len(grupos['teste'])} (o modelo nunca as viu)</p>
 <ul style="font-size:15px;line-height:1.7">
 <li><b>Encontra as sementes:</b> de cada 100 sementes reais, ele acha <b>{R*100:.0f}</b> — {nota(R, .9, .75)}</li>
 <li><b>Não inventa semente:</b> de cada 100 caixas que ele marca, <b>{P*100:.0f}</b> são sementes de verdade — {nota(P, .9, .75)}</li>
 <li><b>Erro médio na CONTAGEM por foto:</b> <b>{erro_medio:.1f}%</b> — {"🟢 ótimo" if erro_medio <= 3 else "🟡 razoável" if erro_medio <= 8 else "🔴 alto"}</li>
-<li><b>Nota técnica (mAP50):</b> {M50:.3f} &nbsp;<span style="color:#666">(0 a 1; acima de 0,90 é muito bom para sementes)</span></li>
-<li><b>Nível de certeza calibrado:</b> {melhor_conf:.2f} &nbsp;<span style="color:#666">(o caderno testou vários e escolheu o que mais acerta a contagem)</span></li>
+<li><b>Nota técnica (mAP50):</b> {M50:.3f} &nbsp;<span style="color:#666">(0 a 1; acima de 0,90 é muito bom para sementes{"; medida nos recortes" if USAR_RECORTES else ""})</span></li>
+<li><b>Nível de certeza calibrado:</b> {melhor_conf:.2f} &nbsp;<span style="color:#666">(o que mais acertou caixa a caixa nas fotos de ajuste)</span></li>
+<li><b>Tamanho da semente no treino:</b> ~{(SEMENTE_PX if USAR_RECORTES else px_em(IMG)):.0f} px</li>
 </ul>
-<table style="border-collapse:collapse;font-size:14px"><tr style="background:#0A2540;color:#fff">
+<table style="border-collapse:collapse;font-size:14px"><tr style="background:#0B0B0B;color:#FACC15">
 <th style="padding:6px 10px">Foto de teste</th><th style="padding:6px 10px">Sementes reais</th><th style="padding:6px 10px">Modelo contou</th><th style="padding:6px 10px">Diferença</th></tr>
 """ + "".join(f"<tr><td style='padding:4px 10px'>{html.escape(a)}</td><td style='padding:4px 10px;text-align:right'>{b}</td>"
               f"<td style='padding:4px 10px;text-align:right'>{c}</td><td style='padding:4px 10px;text-align:right'>{d:+.1f}%</td></tr>"
               for a, b, c, d in linhas) + "</table>"
 dicas = []
 if R < .85: dicas.append("Ele está <b>deixando passar</b> sementes: anote mais fotos parecidas com as de teste (especialmente as cheias) ou experimente o tamanho <b>M</b>.")
+if R < .85 and not USAR_RECORTES and px_em(IMG) < 32: dicas.append("As sementes ficam <b>pequenas</b> nesta resolução: treine de novo com <b>Recortes</b> (etapa 1).")
 if P < .85: dicas.append("Ele está <b>marcando coisas que não são semente</b>: inclua no banco fotos com sujeira, cascas e fundo vazio.")
 if erro_medio > 8 and len(pares) < 30: dicas.append("Com poucas fotos o resultado varia muito. <b>Mais fotos anotadas</b> é o que mais melhora o modelo.")
 if not dicas: dicas.append("Resultado bom. Para melhorar ainda mais, acrescente fotos de situações novas (outra luz, outra bandeja, outra variedade).")
@@ -317,6 +443,7 @@ open(os.path.join(PASTA, "relatorio.html"), "w", encoding="utf-8").write("<meta 
 with open(os.path.join(PASTA, "contagens_teste.csv"), "w", newline="", encoding="utf-8-sig") as f:
     w = csv.writer(f, delimiter=";"); w.writerow(["foto", "reais", "modelo", "diferenca_%"]); w.writerows(linhas)
 json.dump({"modelo_base": PESOS_BASE, "imgsz": IMG, "conf": melhor_conf, "max_det": DET_MAX, "classes": classes,
+           "tile": TILE, "overlap": OV, "seed_px": round(SEMENTE_PX, 1), "seed_rel": round(SEMENTE_PX / LADO, 5),
            "precisao": P, "recall": R, "map50": M50, "erro_contagem_pct": erro_medio},
           open(os.path.join(PASTA, "config_modelo.json"), "w"), ensure_ascii=False, indent=1)
 ''')
@@ -335,7 +462,8 @@ try:
     import onnx
     mo = onnx.load(cam)
     cfgm = json.load(open(os.path.join(PASTA, "config_modelo.json")))
-    for k, v in (("anotador_conf", cfgm["conf"]), ("anotador_max_det", cfgm["max_det"])):
+    for k, v in (("anotador_conf", cfgm["conf"]), ("anotador_max_det", cfgm["max_det"]), ("anotador_tile", cfgm["tile"]),
+                 ("anotador_overlap", cfgm["overlap"]), ("anotador_seed_px", cfgm["seed_px"]), ("anotador_seed_rel", cfgm["seed_rel"])):
         e = mo.metadata_props.add(); e.key = k; e.value = str(v)
     onnx.save(mo, os.path.join(PASTA, "modelo_sementes.onnx"))
     ok("Versão universal salva: modelo_sementes.onnx — é este arquivo que você insere no Seed Counter")
@@ -393,15 +521,17 @@ else:
         p = os.path.join("/content/novas", nome); open(p, "wb").write(dados); novas.append(p)
 saida = os.path.join(PASTA, "contagens", datetime.datetime.now().strftime("%Y-%m-%d_%H%M")); os.makedirs(saida, exist_ok=True)
 res = []
+USAR_RECORTES, TILE, OV, IMG, DET_MAX = bool(cfg.get("tile")), cfg.get("tile", 0), cfg.get("overlap", 0), cfg["imgsz"], cfg["max_det"]
 for p in novas:
-    r = mod.predict(p, imgsz=cfg["imgsz"], conf=cfg["conf"], max_det=cfg["max_det"], verbose=False)[0]
-    r.save(filename=os.path.join(saida, os.path.basename(p))); res.append((os.path.basename(p), len(r.boxes)))
-    print(f"   {os.path.basename(p)}: {len(r.boxes)} sementes")
+    cx = detectar(mod, p, cfg["conf"])          # mesmo jeito do relatório e do Seed Counter
+    desenhar(p, cx, os.path.join(saida, os.path.basename(p))); res.append((os.path.basename(p), len(cx)))
+    print(f"   {os.path.basename(p)}: {len(cx)} sementes")
 with open(os.path.join(saida, "contagem.csv"), "w", newline="", encoding="utf-8-sig") as f:
     w = csv.writer(f, delimiter=";"); w.writerow(["foto", "sementes"]); w.writerows(res)
 ok(f"Fotos marcadas e planilha salvas em: {saida.replace(DRIVE, 'Meu Drive')}")
 ''')
 
 nb.cells = C
-nbf.write(nb, "/home/claude/anotador/colab/treinar_yolo_sementes.ipynb")
+import os
+nbf.write(nb, os.path.join(os.path.dirname(os.path.abspath(__file__)), "treinar_yolo_sementes.ipynb"))
 print("ok", len(C), "células")
