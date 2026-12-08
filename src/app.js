@@ -166,6 +166,7 @@
     S.bitmap = await bitmapOf(im.file); S.bitmapKey = im.key;
     $('empty').classList.add('hidden'); $('hud').style.display = ''; updateRoiUi();
     fit(); renderList(); renderMeta(); updateSel(); draw();
+    if ($('showMask').checked) ensureMask();
   }
 
   // ---------- desenho ----------
@@ -193,7 +194,8 @@
     ctx.setTransform(d * S.view.s, 0, 0, d * S.view.s, d * S.view.x, d * S.view.y);
     ctx.imageSmoothingEnabled = S.view.s < 2;
     ctx.drawImage(S.bitmap, 0, 0, im.w, im.h);
-    if (S.mask && $('showMask').checked) ctx.drawImage(S.mask.canvas, 0, 0, im.w, im.h);
+    const mc = $('showMask').checked ? maskCanvas(im) : null;
+    if (mc) ctx.drawImage(mc, 0, 0, im.w, im.h);
     const lw = 1.6 / S.view.s;
     drawRoi(im, lw);
     ctx.font = `600 ${12 / S.view.s}px Barlow, system-ui, sans-serif`;
@@ -340,10 +342,11 @@
   function roiClose() {
     const im = cur(); if (!im || !RD.draft || RD.draft.length < 3) return toast('A área precisa de pelo menos 3 pontos');
     im.roi = RD.draft.map(([x, y]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10]);
-    RD.draft = null; RD.hover = null;
+    RD.draft = null; RD.hover = null; S.mask = null;
     const out = im.boxes.filter(b => !C.pointInPoly((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, im.roi)).length;
     if (out) { pushUndo(); im.boxes = im.boxes.filter(b => C.pointInPoly((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, im.roi)); S.sel = -1; }
     setTool('select'); changed(); updateRoiUi();
+    if ($('showMask').checked) ensureMask();
     toast('Área definida — só conta o que está dentro' + (out ? ` · ${out} caixa(s) de fora apagada(s) (Ctrl+Z desfaz)` : ''));
   }
   function roiCancel() { RD.draft = null; RD.hover = null; draw(); updateRoiUi(); }
@@ -852,11 +855,37 @@
     const noRoiHint = (!im.roi || im.roi.length < 3) && seedLen > 0.15 * Math.min(sm.w, sm.h) && out.length > 50 && nGrupo > 0.5 * out.length;
     return { n: out.length, rej, hint: noRoiHint };
   }
+  // máscara de conferência: guardada crua; pintada por caixa na hora de desenhar (acompanha as correções)
+  const MASK_COLORS = [[37, 99, 235], [236, 72, 153], [124, 58, 237], [250, 204, 21], [34, 197, 94], [239, 68, 68]];   // azul, rosa, roxo, amarelo, verde, vermelho
   function buildMaskOverlay(mask, sm) {
-    const c = document.createElement('canvas'); c.width = sm.w; c.height = sm.h;
-    const cx = c.getContext('2d'), id = cx.createImageData(sm.w, sm.h);
-    for (let i = 0; i < mask.length; i++) if (mask[i]) { id.data[i * 4] = 255; id.data[i * 4 + 1] = 0; id.data[i * 4 + 2] = 200; id.data[i * 4 + 3] = 110; }
-    cx.putImageData(id, 0, 0); S.mask = { canvas: c };
+    S.mask = { mask: mask.slice(), w: sm.w, h: sm.h, f: sm.f, key: cur() && cur().key, sig: null, canvas: null, t: 0 };
+  }
+  function maskCanvas(im) {
+    const M = S.mask; if (!M || M.key !== im.key) return null;
+    const sig = im.boxes.length + ':' + im.boxes.reduce((a, b) => a + b.x0 * 3 + b.y0 * 5 + b.x1 * 7 + b.y1 * 11, 0).toFixed(1);
+    if (M.sig === sig && M.canvas) return M.canvas;
+    const now = performance.now();
+    if (M.canvas && now - M.t < 120) { clearTimeout(M.timer); M.timer = setTimeout(draw, 130); return M.canvas; }   // arrastando: sem travar
+    const f = M.f, boxes = im.boxes.map(b => ({ x0: b.x0 * f, y0: b.y0 * f, x1: b.x1 * f, y1: b.y1 * f }));
+    const r = C.colorMaskByBoxes(M.mask, M.w, M.h, boxes, MASK_COLORS);
+    const c = M.canvas || document.createElement('canvas'); c.width = M.w; c.height = M.h;
+    const cx = c.getContext('2d'), id = cx.createImageData(M.w, M.h); id.data.set(r.rgba); cx.putImageData(id, 0, 0);
+    // manchas sem caixa do tamanho de uma semente (ou mais): provavelmente sementes que não foram contadas
+    const areas = boxes.map(b => (b.x1 - b.x0) * (b.y1 - b.y0)).sort((a, b) => a - b);
+    const minA = areas.length ? Math.max(6, 0.2 * areas[areas.length >> 1]) : 30;
+    const miss = C.components(r.unassigned, M.w, M.h, minA).length;
+    Object.assign(M, { canvas: c, sig, t: now, miss });
+    $('maskInfo').innerHTML = `Cada cor = 1 caixa contada (vizinhas com cores diferentes). <b>Cinza listrado</b> = mancha sem caixa` +
+      (miss ? ` — <b>${miss}</b> do tamanho de semente: provavelmente <b>não contadas</b>.` : ' — nenhuma do tamanho de semente.') +
+      ` Duas cores num grão = contado em dobro; um grão com dois tons dentro da mesma cor = dois grãos numa caixa só.`;
+    return c;
+  }
+  async function ensureMask() {
+    const im = cur(); if (!im || (S.mask && S.mask.key === im.key)) return draw();
+    busy(true, 'Calculando a máscara…'); await tick();
+    try { const sm = await getSmall(im); const m = segmentInRoi(im, sm); buildMaskOverlay(m, sm); }
+    catch (e) { toast('Não consegui calcular a máscara: ' + (e && e.message || e)); }
+    finally { busy(false); draw(); }
   }
   // aviso de escala: a semente na foto está bem maior/menor que nas fotos do treino do modelo
   const scaleMsg = r => `⚠️ as sementes desta foto estão ~${r > 1 ? r.toFixed(1).replace('.', ',') + '× maiores' : (1 / r).toFixed(1).replace('.', ',') + '× menores'} que nas fotos do treino — a contagem pode errar. Fotografe na mesma distância do treino, ou treine com fotos assim.`;
@@ -1153,7 +1182,7 @@
   $('rigor').oninput = () => { $('rigorV').textContent = (+$('rigor').value / 10).toFixed(1).replace('.', ','); };
   $('thrAuto').onchange = () => { $('thr').disabled = $('thrAuto').checked; $('thrV').textContent = $('thrAuto').checked ? 'auto' : $('thr').value; };
   $('thr').oninput = () => { $('thrV').textContent = $('thr').value; };
-  $('showMask').onchange = draw;
+  $('showMask').onchange = () => { $('maskInfo').style.display = $('showMask').checked ? '' : 'none'; if ($('showMask').checked) ensureMask(); else draw(); };
   // aba Config.: visualização e sobreposição
   $('optBoxes').checked = V.boxes; $('optDots').checked = V.dots; $('optOverlap').checked = V.overlap;
   $('ovlTol').value = V.tol; $('ovlTolV').textContent = V.tol + '%';
@@ -1179,7 +1208,7 @@
     updateRoiUi(); draw();
     if (t === 'roi' && !(cur() && cur().roi)) toast('Clique nos cantos da bandeja; feche no primeiro ponto, com duplo clique ou Enter');
   }
-  $('btnRoiDel').onclick = () => { const im = cur(); if (!im) return; im.roi = null; RD.draft = null; save(); draw(); updateRoiUi(); toast('Área removida: a foto inteira volta a ser analisada'); };
+  $('btnRoiDel').onclick = () => { const im = cur(); if (!im) return; im.roi = null; RD.draft = null; S.mask = null; save(); draw(); updateRoiUi(); if ($('showMask').checked) ensureMask(); toast('Área removida: a foto inteira volta a ser analisada'); };
   $('btnRoiAll').onclick = () => {
     const im = cur(); if (!im || !im.roi) return;
     let n = 0;

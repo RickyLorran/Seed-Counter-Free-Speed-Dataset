@@ -551,3 +551,22 @@ test('recorte RGBA e aviso de escala', () => {
   assert.equal(cfg.iou, 0.5);
   assert.deepEqual([cfg.tile, cfg.overlap, cfg.seed_px, cfg.seed_rel], [640, 139, 80, 0.03125]);
 });
+
+// ---------- máscara colorida por caixa ----------
+test('máscara colorida: cada caixa uma cor, vizinhas diferentes, sem caixa = cinza', () => {
+  const w = 120, h = 40, mask = new Uint8Array(w * h);
+  const disk = (cx, cy, r) => { for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) mask[y * w + x] = 1; };
+  disk(15, 20, 8); disk(32, 20, 8); disk(90, 20, 8);                 // 2 encostadas + 1 sem caixa
+  const boxes = [{ x0: 7, y0: 12, x1: 23, y1: 28 }, { x0: 24, y0: 12, x1: 40, y1: 28 }];
+  const pal = [[37, 99, 235], [236, 72, 153], [124, 58, 237], [250, 204, 21], [34, 197, 94], [239, 68, 68]];
+  const r = C.colorMaskByBoxes(mask, w, h, boxes, pal);
+  assert.notEqual(r.colors[0], r.colors[1], 'vizinhas com cores diferentes');
+  const at = (x, y) => Array.from(r.rgba.slice((y * w + x) * 4, (y * w + x) * 4 + 3));
+  assert.deepEqual(at(15, 20), pal[r.colors[0]]); assert.deepEqual(at(32, 20), pal[r.colors[1]]);
+  assert.ok(r.unassigned[20 * w + 90] === 1 && r.unassigned[20 * w + 15] === 0, 'semente sem caixa marcada como não contada');
+  assert.equal(r.rgba[(5 * w + 60) * 4 + 3], 0, 'fundo transparente');
+  // muitas caixas em fileira: nenhuma vizinha igual
+  const row = Array.from({ length: 30 }, (_, i) => ({ x0: i * 10, y0: 0, x1: i * 10 + 10, y1: 10 }));
+  const c = C.colorBoxes(row, 6);
+  for (let i = 1; i < 30; i++) assert.notEqual(c[i], c[i - 1]);
+});

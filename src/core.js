@@ -1368,6 +1368,53 @@
     return o;
   };
 
+  // ---------- Máscara colorida por caixa (conferência visual) ----------
+  // Cores das caixas: vizinhas (caixas que se tocam ou quase) nunca têm a mesma cor (coloração gulosa).
+  C.colorBoxes = function (boxes, ncol) {
+    const n = boxes.length, nb = Array.from({ length: n }, () => []);
+    const g = boxes.map(b => { const m = 0.15 * Math.max(b.x1 - b.x0, b.y1 - b.y0); return { x0: b.x0 - m, y0: b.y0 - m, x1: b.x1 + m, y1: b.y1 + m }; });
+    // grade para achar vizinhos rápido
+    const cell = Math.max(1, ...g.map(b => Math.max(b.x1 - b.x0, b.y1 - b.y0))), grid = new Map();
+    g.forEach((b, i) => { for (let gy = Math.floor(b.y0 / cell); gy <= Math.floor(b.y1 / cell); gy++) for (let gx = Math.floor(b.x0 / cell); gx <= Math.floor(b.x1 / cell); gx++) { const k = gx + ',' + gy; (grid.get(k) || grid.set(k, []).get(k)).push(i); } });
+    for (const list of grid.values()) for (let a = 0; a < list.length; a++) for (let c = a + 1; c < list.length; c++) {
+      const i = list[a], j = list[c], A = g[i], B = g[j];
+      if (A.x0 < B.x1 && B.x0 < A.x1 && A.y0 < B.y1 && B.y0 < A.y1 && !nb[i].includes(j)) { nb[i].push(j); nb[j].push(i); }
+    }
+    const order = [...Array(n).keys()].sort((a, b) => nb[b].length - nb[a].length || a - b), col = new Int8Array(n).fill(-1), used = new Int32Array(ncol);
+    for (const i of order) {
+      const taken = new Set(nb[i].map(j => col[j]));
+      let c = -1, best = 1e9;
+      for (let k = 0; k < ncol; k++) if (!taken.has(k) && used[k] < best) { best = used[k]; c = k; }   // livre e menos usada
+      if (c < 0) c = (i % ncol);
+      col[i] = c; used[c]++;
+    }
+    return col;
+  };
+  // Pinta cada pixel da máscara com a cor da caixa que o contém (se mais de uma, a de centro mais próximo).
+  // Pixel de máscara fora de qualquer caixa = semente/mancha NÃO contada: cinza listrado.
+  // boxes em coordenadas da máscara. Devolve { rgba, colors, unassigned (Uint8Array) }.
+  C.colorMaskByBoxes = function (mask, w, h, boxes, palette, alpha) {
+    alpha = alpha == null ? 150 : alpha;
+    const best = new Float32Array(w * h).fill(Infinity), owner = new Int32Array(w * h).fill(-1);
+    boxes.forEach((b, i) => {
+      const x0 = Math.max(0, Math.floor(b.x0)), y0 = Math.max(0, Math.floor(b.y0)), x1 = Math.min(w - 1, Math.ceil(b.x1)), y1 = Math.min(h - 1, Math.ceil(b.y1));
+      const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, hw = Math.max(1, (b.x1 - b.x0) / 2), hh = Math.max(1, (b.y1 - b.y0) / 2);
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const p = y * w + x; if (!mask[p]) continue;
+        const dx = (x + 0.5 - cx) / hw, dy = (y + 0.5 - cy) / hh, d = dx * dx + dy * dy;
+        if (d < best[p]) { best[p] = d; owner[p] = i; }
+      }
+    });
+    const colors = C.colorBoxes(boxes, palette.length), rgba = new Uint8ClampedArray(w * h * 4), un = new Uint8Array(w * h);
+    for (let p = 0; p < w * h; p++) {
+      if (!mask[p]) continue;
+      const o = owner[p], q = p * 4;
+      if (o >= 0) { const c = palette[colors[o]]; rgba[q] = c[0]; rgba[q + 1] = c[1]; rgba[q + 2] = c[2]; rgba[q + 3] = alpha; }
+      else { un[p] = 1; const x = p % w, y = (p / w) | 0, s = ((x + y) >> 2) & 1; rgba[q] = rgba[q + 1] = rgba[q + 2] = s ? 70 : 200; rgba[q + 3] = 200; }
+    }
+    return { rgba, colors, unassigned: un };
+  };
+
   // ---------- Sobreposição de caixas ----------
   // Fração da MENOR caixa que fica coberta pela outra (0 = separadas, 1 = uma dentro da outra).
   const boxArea = b => Math.max(0, b.x1 - b.x0) * Math.max(0, b.y1 - b.y0);

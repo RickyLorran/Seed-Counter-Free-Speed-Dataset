@@ -405,7 +405,8 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%}
         <div class="row"><label><input type="checkbox" id="splitOn" checked> Separar sementes encostadas</label></div>
         <div class="row" title="Mais à direita = separa mais (cuidado para não cortar uma semente ao meio)"><label>Força da separação</label><input id="splitSens" type="range" min="0" max="100" value="60"><span class="val" id="splitSensV">60%</span></div>
         <div class="row" title="Quanto uma semente pode fugir do formato das referências. 2,5 = normal; mais à direita aceita mais"><label>Tolerância do formato</label><input id="rigor" type="range" min="10" max="60" value="25"><span class="val" id="rigorV">2,5</span></div>
-        <div class="row"><label><input type="checkbox" id="showMask"> Mostrar máscara</label></div>
+        <div class="row"><label><input type="checkbox" id="showMask"> Mostrar máscara (cores por caixa, para conferir)</label></div>
+        <p class="hint" id="maskInfo" style="display:none">Cada cor = 1 caixa contada. Cinza listrado = mancha sem caixa.</p>
         </div>
         <div class="row">
           <button id="btnDetect" class="btn primary grow"><svg class="i"><use href="#i-scan"/></svg>Detectar nesta foto</button>
