@@ -570,3 +570,24 @@ test('máscara colorida: cada caixa uma cor, vizinhas diferentes, sem caixa = ci
   const c = C.colorBoxes(row, 6);
   for (let i = 1; i < 30; i++) assert.notEqual(c[i], c[i - 1]);
 });
+test('máscara usa a divisão real da detecção (não corta reto onde as caixas se sobrepõem)', () => {
+  const w = 60, h = 30, mask = new Uint8Array(w * h).fill(0), owner = new Int32Array(w * h).fill(-1);
+  for (let y = 5; y < 25; y++) for (let x = 5; x < 55; x++) { mask[y * w + x] = 1; owner[y * w + x] = x < 20 + (y - 5) ? 7 : 9; }   // divisa diagonal
+  const boxes = [{ x0: 5, y0: 5, x1: 45, y1: 25, mid: 7 }, { x0: 20, y0: 5, x1: 55, y1: 25, mid: 9 }];
+  const r = C.colorMaskByBoxes(mask, w, h, boxes, [[255, 0, 0], [0, 0, 255], [0, 255, 0]], 255, { owner });
+  const col = (x, y) => Array.from(r.rgba.slice((y * w + x) * 4, (y * w + x) * 4 + 3)).join();
+  // (30,20): x < 20+15 → dono 7 = caixa 0; (40,8): x >= 23 → dono 9 = caixa 1 (mesmo estando dentro das duas caixas)
+  const c0 = [[255, 0, 0], [0, 0, 255], [0, 255, 0]][r.colors[0]].join(), c1 = [[255, 0, 0], [0, 0, 255], [0, 255, 0]][r.colors[1]].join();
+  assert.equal(col(30, 20), c0); assert.equal(col(40, 8), c1);
+  // sem o mapa: regra do centro (comportamento antigo)
+  const r2 = C.colorMaskByBoxes(mask, w, h, boxes, [[255, 0, 0], [0, 0, 255], [0, 255, 0]], 255);
+  assert.ok(r2.unassigned.every(v => v === 0));
+});
+test('detecção devolve o dono de cada pixel', () => {
+  const w = 80, h = 40, mask = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (((x - 20) / 12) ** 2 + ((y - 20) / 8) ** 2 <= 1 || ((x - 44) / 12) ** 2 + ((y - 20) / 8) ** 2 <= 1) mask[y * w + x] = 1;
+  const res = C.detectSeeds(mask, w, h, [], { useSize: true, split: true, sens: 0.39 });
+  assert.ok(res.owner && res.owner.length === w * h);
+  const a = res.owner[20 * w + 18], b = res.owner[20 * w + 46];
+  assert.ok(a >= 0 && b >= 0 && a !== b, 'as duas sementes têm donos diferentes');
+});

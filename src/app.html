@@ -406,6 +406,7 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%}
         <div class="row" title="Mais à direita = separa mais (cuidado para não cortar uma semente ao meio)"><label>Força da separação</label><input id="splitSens" type="range" min="0" max="100" value="60"><span class="val" id="splitSensV">60%</span></div>
         <div class="row" title="Quanto uma semente pode fugir do formato das referências. 2,5 = normal; mais à direita aceita mais"><label>Tolerância do formato</label><input id="rigor" type="range" min="10" max="60" value="25"><span class="val" id="rigorV">2,5</span></div>
         <div class="row"><label><input type="checkbox" id="showMask"> Mostrar máscara (cores por caixa, para conferir)</label></div>
+        <div class="row" id="maskAlphaRow" style="display:none" title="Mais à esquerda: vê o grão por baixo; mais à direita: cores sólidas"><label>Opacidade da máscara</label><input id="maskAlpha" type="range" min="25" max="100" step="5" value="65"><span class="val" id="maskAlphaV">65%</span></div>
         <p class="hint" id="maskInfo" style="display:none">Cada cor = 1 caixa contada. Cinza listrado = mancha sem caixa.</p>
         </div>
         <div class="row">

@@ -840,14 +840,16 @@
     });
     const inv = 1 / sm.f, out = [];
     let rej = 0;
-    for (const r of res) {
-      if (r.status === 'rejeitado') { rej++; continue; }
+    res.forEach((r, ri) => {
+      if (r.status === 'rejeitado') { rej++; return; }
       const cls = r.label != null && S.classes.indexOf(r.label) >= 0 ? S.classes.indexOf(r.label) : S.curCls;
       const b = { x0: r.x0 * inv, y0: r.y0 * inv, x1: r.x1 * inv, y1: r.y1 * inv, cls, status: r.status };
+      // de qual pedaço da detecção veio (não vai para o arquivo): a máscara mostra a divisão real
+      Object.defineProperty(b, 'mid', { value: ri, enumerable: false, writable: true });
       if (inRoi(im, b)) out.push(b);
-    }
+    });
     im.estimate = res.estimate;
-    if (im === cur()) buildMaskOverlay(mask, sm);
+    if (im === cur()) buildMaskOverlay(mask, sm, res.owner);
     im.boxes = im.boxes.filter(b => b.status === 'manual').concat(out);
     // sem área útil e "semente" do tamanho de meia foto: a bandeja/mesa está confundindo a análise
     // (close-up com sementes grandes de verdade não entra: poucas caixas, quase nenhuma de "grupo")
@@ -856,18 +858,18 @@
     return { n: out.length, rej, hint: noRoiHint };
   }
   // máscara de conferência: guardada crua; pintada por caixa na hora de desenhar (acompanha as correções)
-  const MASK_COLORS = [[37, 99, 235], [236, 72, 153], [124, 58, 237], [250, 204, 21], [34, 197, 94], [239, 68, 68]];   // azul, rosa, roxo, amarelo, verde, vermelho
-  function buildMaskOverlay(mask, sm) {
-    S.mask = { mask: mask.slice(), w: sm.w, h: sm.h, f: sm.f, key: cur() && cur().key, sig: null, canvas: null, t: 0 };
+  const MASK_COLORS = [[29, 78, 216], [244, 114, 182], [126, 34, 206], [253, 224, 71], [22, 163, 74], [220, 38, 38]];   // azul, rosa, roxo, amarelo, verde, vermelho (bem separadas entre si)
+  function buildMaskOverlay(mask, sm, owner) {
+    S.mask = { mask: mask.slice(), owner: owner || null, w: sm.w, h: sm.h, f: sm.f, key: cur() && cur().key, sig: null, canvas: null, t: 0 };
   }
   function maskCanvas(im) {
     const M = S.mask; if (!M || M.key !== im.key) return null;
-    const sig = im.boxes.length + ':' + im.boxes.reduce((a, b) => a + b.x0 * 3 + b.y0 * 5 + b.x1 * 7 + b.y1 * 11, 0).toFixed(1);
+    const sig = $('maskAlpha').value + '|' + im.boxes.length + ':' + im.boxes.reduce((a, b) => a + b.x0 * 3 + b.y0 * 5 + b.x1 * 7 + b.y1 * 11, 0).toFixed(1);
     if (M.sig === sig && M.canvas) return M.canvas;
     const now = performance.now();
     if (M.canvas && now - M.t < 120) { clearTimeout(M.timer); M.timer = setTimeout(draw, 130); return M.canvas; }   // arrastando: sem travar
-    const f = M.f, boxes = im.boxes.map(b => ({ x0: b.x0 * f, y0: b.y0 * f, x1: b.x1 * f, y1: b.y1 * f }));
-    const r = C.colorMaskByBoxes(M.mask, M.w, M.h, boxes, MASK_COLORS);
+    const f = M.f, boxes = im.boxes.map(b => ({ x0: b.x0 * f, y0: b.y0 * f, x1: b.x1 * f, y1: b.y1 * f, mid: b.mid }));
+    const r = C.colorMaskByBoxes(M.mask, M.w, M.h, boxes, MASK_COLORS, Math.round(2.55 * +$('maskAlpha').value), { owner: M.owner });
     const c = M.canvas || document.createElement('canvas'); c.width = M.w; c.height = M.h;
     const cx = c.getContext('2d'), id = cx.createImageData(M.w, M.h); id.data.set(r.rgba); cx.putImageData(id, 0, 0);
     // manchas sem caixa do tamanho de uma semente (ou mais): provavelmente sementes que não foram contadas
@@ -875,7 +877,7 @@
     const minA = areas.length ? Math.max(6, 0.2 * areas[areas.length >> 1]) : 30;
     const miss = C.components(r.unassigned, M.w, M.h, minA).length;
     Object.assign(M, { canvas: c, sig, t: now, miss });
-    $('maskInfo').innerHTML = `Cada cor = 1 caixa contada (vizinhas com cores diferentes). <b>Cinza listrado</b> = mancha sem caixa` +
+    $('maskInfo').innerHTML = `Cada cor = 1 caixa contada (vizinhas com cores diferentes); <b>linha preta</b> = onde uma caixa encontra a outra. <b>Cinza listrado</b> = mancha sem caixa` +
       (miss ? ` — <b>${miss}</b> do tamanho de semente: provavelmente <b>não contadas</b>.` : ' — nenhuma do tamanho de semente.') +
       ` Duas cores num grão = contado em dobro; um grão com dois tons dentro da mesma cor = dois grãos numa caixa só.`;
     return c;
@@ -1182,7 +1184,8 @@
   $('rigor').oninput = () => { $('rigorV').textContent = (+$('rigor').value / 10).toFixed(1).replace('.', ','); };
   $('thrAuto').onchange = () => { $('thr').disabled = $('thrAuto').checked; $('thrV').textContent = $('thrAuto').checked ? 'auto' : $('thr').value; };
   $('thr').oninput = () => { $('thrV').textContent = $('thr').value; };
-  $('showMask').onchange = () => { $('maskInfo').style.display = $('showMask').checked ? '' : 'none'; if ($('showMask').checked) ensureMask(); else draw(); };
+  $('showMask').onchange = () => { const on = $('showMask').checked; $('maskInfo').style.display = $('maskAlphaRow').style.display = on ? '' : 'none'; if (on) ensureMask(); else draw(); };
+  $('maskAlpha').oninput = () => { $('maskAlphaV').textContent = $('maskAlpha').value + '%'; if (S.mask) S.mask.t = 0; draw(); };
   // aba Config.: visualização e sobreposição
   $('optBoxes').checked = V.boxes; $('optDots').checked = V.dots; $('optOverlap').checked = V.overlap;
   $('ovlTol').value = V.tol; $('ovlTolV').textContent = V.tol + '%';

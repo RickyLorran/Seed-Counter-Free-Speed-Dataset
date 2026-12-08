@@ -164,6 +164,21 @@
   // Fundo na escala da semente: "apaga" as sementes (fechamento morfológico p/ sementes escuras, abertura p/ claras),
   // suaviza, e divide. Manchas e sombras maiores que a semente somem; a semente fica bem destacada (fundo ≈ 128).
   C._filter2d = filter2d;
+  // Frestas entre sementes encostadas: linhas FINAS e mais escuras que os dois lados (sombra entre os grãos).
+  // "Black top-hat" com raio pequeno: fechamento − imagem. Regiões largas (corpo do grão) não aparecem; só linhas finas.
+  C.seamStrength = function (gray, w, h, r) {
+    const g = Float64Array.from(gray), cl = filter2d(filter2d(g, w, h, r, true), w, h, r, false), out = new Uint8Array(w * h);
+    for (let i = 0; i < out.length; i++) out[i] = Math.max(0, Math.min(255, Math.round(cl[i] - g[i])));
+    return out;
+  };
+  // corta a máscara nas frestas (devolve cópia). thr: contraste mínimo da fresta em níveis de cinza
+  C.cutSeams = function (mask, gray, w, h, seedLen, opts) {
+    opts = opts || {};
+    const r = Math.max(1, Math.round((opts.rFrac || 0.06) * seedLen)), th = C.seamStrength(gray, w, h, r), thr = opts.thr || 18;
+    const m = mask.slice();
+    for (let i = 0; i < m.length; i++) if (m[i] && th[i] > thr) m[i] = 0;
+    return m;
+  };
   C.flattenLocal = function (gray, w, h, r, fgDark) {
     r = Math.max(2, Math.round(r));
     const g = Float64Array.from(gray);
@@ -700,6 +715,70 @@
     for (const p of blob.pixels) m[((p / w | 0) - blob.y0 + pad) * bw + (p % w) - blob.x0 + pad] = 1;
     return { m, bw, bh, ox: blob.x0 - pad, oy: blob.y0 - pad };
   }
+  // Refino de moldes (estilo k-médias) dentro de uma máscara local m (bw×bh):
+  // cada pixel vai para o molde em cuja elipse está "mais dentro"; cada molde vai para o centro dos SEUS pixels
+  // e gira/ajusta o tamanho (limitado perto do típico a×b); repete. Moldes que ficam com pedaço pequeno demais
+  // (opts.minFrac × área típica) saem e seus pixels vão para os vizinhos. Devolve o rótulo de cada pixel.
+  function refineMolds(m, bw, bh, molds, a, b, opts) {
+    opts = opts || {};
+    let K = molds.length;
+    const MX = new Float64Array(K), MY = new Float64Array(K), MC = new Float64Array(K), MS = new Float64Array(K), MA = new Float64Array(K), MB = new Float64Array(K), alive = new Uint8Array(K).fill(1);
+    molds.forEach((p, k) => { MX[k] = p.x; MY[k] = p.y; MC[k] = p.c; MS[k] = p.s; MA[k] = p.a || a; MB[k] = p.b || b; });
+    const G = Math.max(4, Math.ceil(1.5 * a)), gw = Math.ceil(bw / G) + 1, gh = Math.ceil(bh / G) + 1;
+    const lab = new Int32Array(m.length), rmax = opts.rmax || 2.5;
+    const assign = () => {
+      const cells = Array.from({ length: gw * gh }, () => []);
+      for (let k = 0; k < K; k++) {
+        if (!alive[k]) continue;
+        const gx = Math.min(gw - 1, Math.max(0, Math.floor(MX[k] / G))), gy = Math.min(gh - 1, Math.max(0, Math.floor(MY[k] / G)));
+        cells[gy * gw + gx].push(k);
+      }
+      lab.fill(-1);
+      for (let i = 0; i < m.length; i++) {
+        if (!m[i]) continue;
+        const x = i % bw, y = i / bw | 0, gx = Math.floor(x / G), gy = Math.floor(y / G);
+        let bk = -1, br = Infinity;
+        for (let yy = Math.max(0, gy - 2); yy <= Math.min(gh - 1, gy + 2); yy++) for (let xx = Math.max(0, gx - 2); xx <= Math.min(gw - 1, gx + 2); xx++) {
+          for (const k of cells[yy * gw + xx]) {
+            const dx = x - MX[k], dy = y - MY[k], u = dx * MC[k] + dy * MS[k], v = -dx * MS[k] + dy * MC[k];
+            const r = (u / MA[k]) ** 2 + (v / MB[k]) ** 2;
+            if (r < br) { br = r; bk = k; }
+          }
+        }
+        if (br <= rmax) lab[i] = bk;
+      }
+    };
+    assign();
+    const ITER = opts.iter != null ? opts.iter : 4, minA = (opts.minFrac || 0) * Math.PI * a * b;
+    for (let it = 0; it < ITER; it++) {
+      const n = new Float64Array(K), sx = new Float64Array(K), sy = new Float64Array(K), sxx = new Float64Array(K), syy = new Float64Array(K), sxy = new Float64Array(K);
+      for (let i = 0; i < m.length; i++) { const k = lab[i]; if (k < 0) continue; const x = i % bw, y = i / bw | 0; n[k]++; sx[k] += x; sy[k] += y; sxx[k] += x * x; syy[k] += y * y; sxy[k] += x * y; }
+      let moved = 0, dropped = 0;
+      // o menor pedaço pequeno demais sai (um por rodada: o vizinho pode crescer e resolver os outros)
+      if (minA > 0) {
+        let kk = -1, nn = Infinity;
+        for (let k = 0; k < K; k++) if (alive[k] && n[k] < minA && n[k] < nn) { nn = n[k]; kk = k; }
+        if (kk >= 0) { alive[kk] = 0; dropped = 1; }
+      }
+      for (let k = 0; k < K; k++) {
+        if (!alive[k] || n[k] < 0.25 * Math.PI * a * b) continue;
+        const mx = sx[k] / n[k], my = sy[k] / n[k];
+        const cxx = sxx[k] / n[k] - mx * mx, cyy = syy[k] / n[k] - my * my, cxy = sxy[k] / n[k] - mx * my;
+        const tr = cxx + cyy, det = cxx * cyy - cxy * cxy, disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
+        const l1 = tr / 2 + disc, l2 = Math.max(1e-6, tr / 2 - disc), th = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+        moved += Math.hypot(mx - MX[k], my - MY[k]);
+        MX[k] = mx; MY[k] = my; MC[k] = Math.cos(th); MS[k] = Math.sin(th);
+        MA[k] = Math.min(1.3 * a, Math.max(0.75 * a, 2 * Math.sqrt(l1)));   // elipse cheia: semieixo = 2·√variância
+        MB[k] = Math.min(1.3 * b, Math.max(0.75 * b, 2 * Math.sqrt(l2)));
+      }
+      assign();
+      if (!dropped && moved / K < 0.3) break;
+      if (dropped) it = Math.min(it, ITER - 2);   // depois de tirar um, ainda refina
+    }
+    // rótulos compactos 0..n-1 (só moldes vivos com pixels)
+    return lab;
+  }
+
   function partsFromLabels(lab, n, L, w) {
     const parts = [];
     for (let k = 0; k < n; k++) parts.push({ px: [], x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
@@ -857,7 +936,7 @@
 
   // Encaixa "moldes" elípticos do tamanho típico (semi-eixos a, b) num aglomerado, um de cada vez.
   // Resolve sementes paralelas encostadas pelo comprimento, onde watershed e corte côncavo falham.
-  C.fitParams = { minNew: 0.45, maxOut: 0.35 };   // calibrado na IMG_5620 (bandeja densa)
+  C.fitParams = { refine: 4, minPiece: 0.4, global: true, minNew: 0.45, maxOut: 0.35 };   // calibrado na IMG_5620 (bandeja densa)
   C.fitEllipses = function (blob, w, a, b, nMax) {
     const MIN_NEW = C.fitParams.minNew, MAX_OUT = C.fitParams.maxOut;
     const L = localMask(blob, w, 0), { m, bw, bh } = L;
@@ -928,23 +1007,49 @@
       }
     }
     if (placed.length < 2) return [blob];
-    // cada pixel vai para o molde em cuja elipse ele está "mais dentro"
-    const lab = new Int32Array(m.length).fill(-1);
-    for (let i = 0; i < m.length; i++) {
-      if (!m[i]) continue;
-      const x = i % bw, y = i / bw | 0;
-      let bk = -1, br = Infinity;
-      for (let k = 0; k < placed.length; k++) {
-        const p = placed[k], dx = x - p.x, dy = y - p.y;
-        if (Math.abs(dx) > 3 * a || Math.abs(dy) > 3 * a) continue;
-        const u = dx * p.sh.c + dy * p.sh.s, v = -dx * p.sh.s + dy * p.sh.c;
-        const r = (u / a) ** 2 + (v / b) ** 2;
-        if (r < br) { br = r; bk = k; }
-      }
-      if (br <= 2.5) lab[i] = bk;
-    }
+    const lab = refineMolds(m, bw, bh, placed.map(p => ({ x: p.x, y: p.y, c: p.sh.c, s: p.sh.s, a, b })), a, b, { iter: C.fitParams.refine });
     return partsFromLabels(lab, placed.length, L, w);
   };
+
+  // Refino final por monte: todas as caixas que saíram de um mesmo monte (por cintura, watershed ou moldes)
+  // viram moldes iniciais; os pixels do monte INTEIRO são redistribuídos e os moldes acompanham os grãos.
+  // Resultado: a divisa cai na fresta, a caixa abraça o grão (pontas incluídas) e pedaço de grão some.
+  function refineGroups(out, blobs, pxOf, gidOf, w, tA, tB, typical) {
+    const byG = new Map();
+    out.forEach((o, i) => { if (o.status === 'rejeitado') return; const g = gidOf.get(o); if (g == null) return; (byG.get(g) || byG.set(g, []).get(g)).push(i); });
+    const drop = new Set();
+    for (const [g, idx] of byG) {
+      if (idx.length < 2) continue;
+      const L = localMask(blobs[g], w, 0), { m, bw, bh } = L;
+      const molds = idx.map(i => {
+        let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+        const px = pxOf.get(out[i]), o = out[i];
+        if (!px || !px.length) {   // pedaço sem pixels guardados: molde pela caixa
+          const wd = o.x1 - o.x0, ht = o.y1 - o.y0;
+          return { x: (o.x0 + o.x1) / 2 - L.ox, y: (o.y0 + o.y1) / 2 - L.oy, c: wd >= ht ? 1 : 0, s: wd >= ht ? 0 : 1, a: tA, b: tB };
+        }
+        for (const p of px) { const x = p % w - L.ox, y = (p / w | 0) - L.oy; n++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; }
+        const mx = sx / n, my = sy / n, cxx = sxx / n - mx * mx, cyy = syy / n - my * my, cxy = sxy / n - mx * my;
+        const th = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+        return { x: mx, y: my, c: Math.cos(th), s: Math.sin(th), a: tA, b: tB };
+      });
+      const lab = refineMolds(m, bw, bh, molds, tA, tB, { iter: 6, minFrac: C.fitParams.minPiece, rmax: C.fitParams.rmaxGlobal || 2.5 });
+      const parts = new Map();
+      for (let i = 0; i < lab.length; i++) {
+        const k = lab[i]; if (k < 0) continue;
+        const x = i % bw + L.ox, y = (i / bw | 0) + L.oy;
+        let P = parts.get(k); if (!P) parts.set(k, P = { px: [], x0: x, y0: y, x1: x + 1, y1: y + 1 });
+        P.px.push(y * w + x); if (x < P.x0) P.x0 = x; if (y < P.y0) P.y0 = y; if (x + 1 > P.x1) P.x1 = x + 1; if (y + 1 > P.y1) P.y1 = y + 1;
+      }
+      idx.forEach((i, k) => {
+        const P = parts.get(k);
+        if (!P) { drop.add(i); return; }
+        Object.assign(out[i], { x0: P.x0, y0: P.y0, x1: P.x1, y1: P.y1, area: P.px.length });
+        pxOf.set(out[i], P.px);
+      });
+    }
+    if (drop.size) { const keep = out.filter((o, i) => !drop.has(i)); out.length = 0; out.push(...keep); }
+  }
 
   // Pipeline completo: máscara → manchas → sementes separadas → classificação.
   // Tamanho típico = mediana das sementes desta foto (independe da altura da câmera).
@@ -1015,9 +1120,9 @@
       const aL = opts.seedLen / 2, bL = aL * Math.min(1, Math.max(0.3, asp)), typL = Math.PI * aL * bL;
       if (singles.length < 3 ? typical > 1.6 * typL : typical > 2.5 * typL) { typical = typL; tA = aL; tB = bL; }
     }
-    const out = [];
+    const out = [], pxOf = new Map(), gidOf = new Map();
     out.typical = typical;
-    const pushPart = (blob, status, label) => out.push({ x0: blob.x0, y0: blob.y0, x1: blob.x1, y1: blob.y1, status, label, area: blob.area });
+    const pushPart = (blob, status, label, gid) => { const o = { x0: blob.x0, y0: blob.y0, x1: blob.x1, y1: blob.y1, status, label, area: blob.area }; pxOf.set(o, blob.pixels); gidOf.set(o, gid); out.push(o); };
     for (const p of parts) {
       const ratio = p.blob.area / typical;
       // aglomerado que não separou: encaixa moldes do tamanho típico; último recurso, k-means por área
@@ -1030,9 +1135,9 @@
         // de sementes (mesa, madeira, foto sem área útil): limite antigo, para não travar
         const n = ratio <= 1200 ? Math.min(3000, Math.round(ratio * 1.25) + 2) : 400;
         const fit = C.fitEllipses(p.blob, w, tA, tB, n);
-        if (fit.length >= 2) { fit.forEach(b => pushPart(b, 'grupo', p.label)); continue; }
+        if (fit.length >= 2) { fit.forEach(b => pushPart(b, 'grupo', p.label, p.gid)); continue; }
         if (ratio >= 1.6 && (!refs.length || p.dist > maxDist * 0.6)) {
-          C.splitBlob(p.blob, w, Math.min(20, Math.round(ratio))).forEach(b => out.push(Object.assign(b, { status: 'grupo', label: p.label })));
+          C.splitBlob(p.blob, w, Math.min(20, Math.round(ratio))).forEach(b => pushPart(b, 'grupo', p.label, p.gid));
           continue;
         }
       }
@@ -1044,8 +1149,13 @@
       }
       // peça que saiu de uma separação mas tem tamanho e formato de semente: fica verde (laranja = estimado por moldes)
       if (status === 'ok' && p.split && !(ratio >= 0.6 && ratio <= 1.45 && p.f.solidity >= 0.88)) status = 'grupo';
-      out.push({ x0: p.blob.x0, y0: p.blob.y0, x1: p.blob.x1, y1: p.blob.y1, status, label: p.label, area: p.blob.area });
+      pushPart(p.blob, status, p.label, p.gid);
     }
+    if (C.fitParams.global !== false && opts.useSize && opts.split !== false) refineGroups(out, blobs, pxOf, gidOf, w, tA, tB, typical);
+    // dono de cada pixel (índice da caixa em out): a máscara de conferência mostra a divisão REAL feita aqui
+    const owner = new Int32Array(w * h).fill(-1);
+    out.forEach((o, i) => { const px = pxOf.get(o); if (px) for (const p of px) owner[p] = i; });
+    out.owner = owner;
     out.typical = typical;
     // estimativa independente pela área total de semente ÷ semente típica (serve de alerta em pilhas densas)
     let ma = 0; for (let i = 0; i < mask.length; i++) ma += mask[i];
@@ -1393,9 +1503,22 @@
   // Pinta cada pixel da máscara com a cor da caixa que o contém (se mais de uma, a de centro mais próximo).
   // Pixel de máscara fora de qualquer caixa = semente/mancha NÃO contada: cinza listrado.
   // boxes em coordenadas da máscara. Devolve { rgba, colors, unassigned (Uint8Array) }.
-  C.colorMaskByBoxes = function (mask, w, h, boxes, palette, alpha) {
-    alpha = alpha == null ? 150 : alpha;
+  // opts.owner: mapa (pixel → id) da detecção; boxes[i].mid = id que a caixa i tinha. Pixel com dono que ainda
+  // existe (e dentro da caixa dele) fica com ele; o resto, regra do centro mais próximo.
+  C.colorMaskByBoxes = function (mask, w, h, boxes, palette, alpha, opts) {
+    alpha = alpha == null ? 235 : alpha;   // quase sólido: por cima do grão amarelo, cor transparente mistura (vermelho ≈ rosa)
+    opts = opts || {};
     const best = new Float32Array(w * h).fill(Infinity), owner = new Int32Array(w * h).fill(-1);
+    if (opts.owner) {
+      const byMid = new Map(); boxes.forEach((b, i) => { if (b.mid != null) byMid.set(b.mid, i); });
+      const O = opts.owner;
+      for (let p = 0; p < w * h; p++) {
+        if (!mask[p] || O[p] < 0) continue;
+        const k = byMid.get(O[p]); if (k == null) continue;
+        const b = boxes[k], x = p % w, y = (p / w) | 0;
+        if (x >= b.x0 - 1 && x <= b.x1 + 1 && y >= b.y0 - 1 && y <= b.y1 + 1) { owner[p] = k; best[p] = -1; }
+      }
+    }
     boxes.forEach((b, i) => {
       const x0 = Math.max(0, Math.floor(b.x0)), y0 = Math.max(0, Math.floor(b.y0)), x1 = Math.min(w - 1, Math.ceil(b.x1)), y1 = Math.min(h - 1, Math.ceil(b.y1));
       const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, hw = Math.max(1, (b.x1 - b.x0) / 2), hh = Math.max(1, (b.y1 - b.y0) / 2);
@@ -1409,7 +1532,13 @@
     for (let p = 0; p < w * h; p++) {
       if (!mask[p]) continue;
       const o = owner[p], q = p * 4;
-      if (o >= 0) { const c = palette[colors[o]]; rgba[q] = c[0]; rgba[q + 1] = c[1]; rgba[q + 2] = c[2]; rgba[q + 3] = alpha; }
+      if (o >= 0) {
+        // divisa entre duas caixas: linha escura (mostra exatamente onde o grão foi cortado)
+        const x = p % w, edge = (x > 0 && owner[p - 1] >= 0 && owner[p - 1] !== o) || (x < w - 1 && owner[p + 1] >= 0 && owner[p + 1] !== o) ||
+          (p >= w && owner[p - w] >= 0 && owner[p - w] !== o) || (p + w < w * h && owner[p + w] >= 0 && owner[p + w] !== o);
+        if (edge) { rgba[q] = rgba[q + 1] = rgba[q + 2] = 15; rgba[q + 3] = 255; }
+        else { const c = palette[colors[o]]; rgba[q] = c[0]; rgba[q + 1] = c[1]; rgba[q + 2] = c[2]; rgba[q + 3] = alpha; }
+      }
       else { un[p] = 1; const x = p % w, y = (p / w) | 0, s = ((x + y) >> 2) & 1; rgba[q] = rgba[q + 1] = rgba[q + 2] = s ? 70 : 200; rgba[q + 3] = 200; }
     }
     return { rgba, colors, unassigned: un };
